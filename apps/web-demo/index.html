@@ -1,0 +1,358 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>aura. — Interactive Intent Card & Live Prototype</title>
+  <style>
+    :root {
+      --bg: #0f0b1d;
+      --surface: #19132e;
+      --surface-2: #241c40;
+      --border: #362c5d;
+      --text: #f5f2ff;
+      --muted: #b4abd4;
+      --violet: #7353eb;
+      --lavender: #b9a6ff;
+      --mint: #8cf2bd;
+      --mint-bg: rgba(140, 242, 189, 0.14);
+      --warn-bg: rgba(185, 166, 255, 0.14);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: radial-gradient(circle at top right, #23184a 0%, var(--bg) 52%);
+      color: var(--text);
+      min-height: 100vh;
+    }
+    .wrap { max-width: 1120px; margin: 0 auto; padding: 28px 20px 56px; }
+    header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 24px; }
+    .logo { font-size: 30px; font-weight: 800; letter-spacing: -0.03em; color: #fff; }
+    .logo span { color: var(--mint); }
+    .tag { font-size: 13px; color: var(--muted); }
+    .badge {
+      font-size: 12px; color: var(--mint); background: var(--mint-bg);
+      border: 1px solid rgba(140, 242, 189, 0.35); padding: 6px 12px; border-radius: 999px;
+    }
+    .hero { margin-bottom: 22px; }
+    .hero h1 { font-size: clamp(24px, 3.6vw, 38px); margin: 0 0 8px; letter-spacing: -0.02em; }
+    .hero p { margin: 0; color: var(--muted); max-width: 720px; line-height: 1.5; }
+    .grid { display: grid; grid-template-columns: 1.1fr 0.9fr; gap: 18px; }
+    @media (max-width: 860px) { .grid { grid-template-columns: 1fr; } }
+    .card {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 20px; padding: 20px; box-shadow: 0 18px 40px rgba(0, 0, 0, 0.28);
+    }
+    .card h2 { margin: 0 0 4px; font-size: 16px; }
+    .sub { color: var(--muted); font-size: 13px; margin: 0 0 14px; }
+    .tabs { display: flex; gap: 8px; margin-bottom: 14px; }
+    .tab {
+      flex: 1; background: var(--surface-2); color: var(--muted); border: 1px solid var(--border);
+      border-radius: 12px; padding: 9px 12px; font-weight: 600; font-size: 13px; cursor: pointer;
+    }
+    .tab.active { background: var(--mint-bg); color: var(--mint); border-color: var(--mint); }
+    .chat-box {
+      background: #120d23; border: 1px solid var(--border); border-radius: 16px;
+      padding: 14px; min-height: 240px; max-height: 300px; overflow-y: auto;
+      display: flex; flex-direction: column; gap: 10px; margin-bottom: 12px;
+    }
+    .msg { max-width: 84%; padding: 10px 13px; border-radius: 16px; font-size: 14px; line-height: 1.4; position: relative; }
+    .msg.peer { align-self: flex-start; background: var(--surface-2); }
+    .msg.me { align-self: flex-end; background: var(--violet); }
+    .intent-pill {
+      display: inline-flex; align-items: center; gap: 5px; margin-top: 6px;
+      font-size: 11px; font-weight: 600; color: var(--mint);
+      background: rgba(15, 11, 29, 0.45); padding: 3px 8px; border-radius: 999px;
+    }
+    .assist {
+      background: var(--warn-bg); border: 1px solid rgba(185, 166, 255, 0.4);
+      border-radius: 12px; padding: 10px 12px; font-size: 12px; margin-bottom: 10px; display: none;
+    }
+    .assist strong { color: var(--lavender); }
+    .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+    .chip {
+      background: var(--surface-2); color: var(--text); border: 1px solid var(--border);
+      border-radius: 999px; padding: 6px 11px; font-size: 12px; cursor: pointer;
+    }
+    .chip.active { background: var(--mint-bg); border-color: var(--mint); color: var(--mint); }
+    .row { display: flex; gap: 8px; }
+    input[type="text"] {
+      flex: 1; background: #120d23; border: 1px solid var(--border); color: #fff;
+      border-radius: 14px; padding: 11px 14px; font-size: 14px; outline: none;
+    }
+    input[type="text"]:focus { border-color: var(--lavender); }
+    button.primary {
+      background: var(--lavender); color: #120d23; border: none; border-radius: 14px;
+      padding: 0 18px; font-weight: 700; cursor: pointer; font-size: 13px;
+    }
+    button.ghost {
+      background: var(--surface-2); color: var(--text); border: 1px solid var(--border);
+      border-radius: 10px; padding: 7px 12px; font-size: 12px; cursor: pointer; margin-top: 8px;
+    }
+    .preview-card {
+      background: linear-gradient(145deg, #271b52 0%, #161029 100%);
+      border: 1px solid #4c3b85; border-radius: 18px; padding: 18px; margin-bottom: 14px;
+    }
+    .notif {
+      background: rgba(15, 11, 29, 0.72); border: 1px solid var(--border); border-radius: 14px;
+      padding: 12px 14px; font-size: 13px; margin-top: 12px;
+    }
+    .notif-title { display: flex; justify-content: space-between; font-weight: 700; margin-bottom: 4px; font-size: 12px; color: var(--lavender); }
+    .presets { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+    .status { font-size: 12px; color: var(--mint); min-height: 16px; margin-top: 6px; }
+    .mood-box { display: none; }
+    .mood-box.active, .chat-pane.active { display: block; }
+    .chat-pane { display: none; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div>
+        <div class="logo">aura<span>.</span></div>
+        <div class="tag">Beyond words. Closer to people.</div>
+      </div>
+      <div class="badge">Zero-Install Web Demo • Local AI Only</div>
+    </header>
+
+    <section class="hero">
+      <h1>One message. Two meanings. Zero guesswork.</h1>
+      <p>Try typing <strong>"Okay."</strong>, <strong>"Do what you want."</strong>, <strong>"Theek hai"</strong>, or <strong>"Sare"</strong>. Local <strong>AURA Assist</strong> flags ambiguity on-device—nothing is uploaded, and only your confirmed intent reaches your partner or friend.</p>
+    </section>
+
+    <div class="grid">
+      <div class="card">
+        <div class="tabs">
+          <button class="tab active" onclick="switchTab('chat', this)">Chats (MVP)</button>
+          <button class="tab" onclick="switchTab('mood', this)">Mood (Expiring)</button>
+          <button class="tab" onclick="switchTab('privacy', this)">Privacy & Security</button>
+        </div>
+
+        <div id="pane-chat" class="chat-pane active">
+          <div class="presets">
+            <button class="chip" onclick="usePreset('Okay.')">Try "Okay."</button>
+            <button class="chip" onclick="usePreset('Do what you want.')">Try "Do what you want."</button>
+            <button class="chip" onclick="usePreset('Theek hai')">Try "Theek hai"</button>
+            <button class="chip" onclick="usePreset('Sare')">Try "Sare"</button>
+          </div>
+          <div id="chatBox" class="chat-box">
+            <div class="msg peer">Shall we meet tomorrow instead?</div>
+            <div class="msg me">Okay.<div class="intent-pill">✓ Agreeing • sender-confirmed</div></div>
+          </div>
+
+          <div id="assistBox" class="assist">
+            <strong>AURA Assist (local, optional):</strong> <span id="assistReason"></span>
+          </div>
+
+          <div class="chips" id="intentChips"></div>
+
+          <div class="row">
+            <input id="draft" type="text" placeholder="Type a message..." oninput="onDraftChange()" onkeydown="if(event.key==='Enter') sendMsg()" />
+            <button class="primary" onclick="sendMsg()">SEND</button>
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:8px;">
+            <button class="ghost" onclick="sendClarify()">Request warm clarification (rate-limited)</button>
+            <button class="ghost" onclick="dismissHint()">Dismiss suggestion locally</button>
+          </div>
+          <div id="chatStatus" class="status"></div>
+        </div>
+
+        <div id="pane-mood" class="mood-box">
+          <h2>Self-reported Mood (expires automatically)</h2>
+          <p class="sub">No mood history is saved on the server. Removing a contact rotates your sender key.</p>
+          <div class="chips" id="moodChips"></div>
+          <p class="sub" style="margin-top:14px;">Visibility</p>
+          <div class="chips" id="visChips"></div>
+          <div class="status" id="moodStatus">Current mood: Feeling calm • Visible to Selected contacts • Expires in 8h</div>
+        </div>
+
+        <div id="pane-privacy" class="mood-box">
+          <h2>Zero-Knowledge Architecture Summary</h2>
+          <p class="sub">Built directly into the monorepo schema & API guards.</p>
+          <ul style="color:#ded8f7; font-size:13px; line-height:1.8; padding-left:18px; margin:0;">
+            <li><strong>Alpha envelope encryption:</strong> Honest v1 adapter (`alpha-envelope-v1`) ready to swap for audited `libsignal` or `OpenMLS`.</li>
+            <li><strong>Zero plaintext columns:</strong> Server stores `ciphertextB64`, `nonceB64`, and `authTagB64` only.</li>
+            <li><strong>On-device AI:</strong> Ambiguity checks & facial landmarks stay strictly local in RAM.</li>
+            <li><strong>Anti-coercion:</strong> Clarify cooldowns, silent declines, and no mood-change history.</li>
+            <li><strong>Store ready:</strong> In-app `DELETE /v1/account` and 18+ pilot consent record.</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Shareable "Say it with AURA" Intent Card</h2>
+        <p class="sub">Bridge cold-start friction: drop this card into WhatsApp, Instagram DMs, or iMessage without forcing an install first.</p>
+
+        <div class="preview-card">
+          <div style="font-size:11px; color:var(--mint); letter-spacing:0.08em; margin-bottom:8px;">SENDER-CONFIRMED CONTEXT</div>
+          <div id="cardMessage" style="font-size:22px; font-weight:700; margin-bottom:8px;">"Okay."</div>
+          <div id="cardIntent" class="intent-pill">✓ Agreeing • warm & clear</div>
+          <div class="notif">
+            <div class="notif-title">
+              <span>Lock-screen preview (decrypted locally)</span>
+              <span>now</span>
+            </div>
+            <div id="notifPreview">Hemasai • Agreeing: Okay.</div>
+          </div>
+        </div>
+
+        <button class="primary" style="width:100%; padding:12px;" onclick="copyShareCard()">Copy Shareable WhatsApp / DM Message</button>
+        <div id="copyStatus" class="status"></div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const INTENTS = [
+      { id: "agreeing", icon: "✓", label: "Agreeing" },
+      { id: "reassuring", icon: "◌", label: "Reassuring" },
+      { id: "calm", icon: "≈", label: "Calm" },
+      { id: "joking", icon: "☺", label: "Joking" },
+      { id: "busy", icon: "◷", label: "Busy" },
+      { id: "supportive", icon: "♡", label: "Supportive" },
+    ];
+    const RULES = [
+      { re: /^(k|ok|okay|kk|alright|sure)\.?$/i, reason: "Short replies often feel distant without a quick tone tag." },
+      { re: /^(fine|whatever|do what you want|up to you)\.?$/i, reason: "Open-ended phrasing frequently triggers uncertainty." },
+      { re: /^(achha|theek hai|thik hai|haan)\.?$/i, reason: "Brief Hinglish confirmations can read warmly or curtly." },
+      { re: /^(sare|seri|ok di|ok da)\.?$/i, reason: "Short Tanglish acknowledgements benefit from explicit context." },
+    ];
+    const MOODS = ["Feeling calm", "A little busy", "Available to chat", "Need quiet space"];
+    const VIS = ["Only me", "Selected contacts", "Accepted contacts"];
+
+    let selectedIntent = null;
+    let dismissedCount = 0;
+    let clarifyLocked = false;
+    let lastCard = { text: "Okay.", intent: INTENTS[0] };
+    let currentMood = MOODS[0];
+    let currentVis = VIS[1];
+
+    function renderChips() {
+      document.getElementById("intentChips").innerHTML = INTENTS.map(i =>
+        `<button class="chip ${selectedIntent?.id === i.id ? 'active' : ''}" onclick="toggleIntent('${i.id}')">${i.icon} ${i.label}</button>`
+      ).join("");
+      document.getElementById("moodChips").innerHTML = MOODS.map(m =>
+        `<button class="chip ${currentMood === m ? 'active' : ''}" onclick="setMood('${m}')">${m}</button>`
+      ).join("");
+      document.getElementById("visChips").innerHTML = VIS.map(v =>
+        `<button class="chip ${currentVis === v ? 'active' : ''}" onclick="setVis('${v}')">${v}</button>`
+      ).join("");
+    }
+
+    function toggleIntent(id) {
+      selectedIntent = selectedIntent?.id === id ? null : INTENTS.find(i => i.id === id);
+      renderChips();
+      updateCardPreview();
+    }
+
+    function usePreset(text) {
+      document.getElementById("draft").value = text;
+      onDraftChange();
+    }
+
+    function onDraftChange() {
+      const val = document.getElementById("draft").value.trim();
+      const hit = dismissedCount < 3 ? RULES.find(r => r.re.test(val)) : null;
+      const box = document.getElementById("assistBox");
+      if (hit) {
+        box.style.display = "block";
+        document.getElementById("assistReason").textContent = hit.reason;
+      } else {
+        box.style.display = "none";
+      }
+      updateCardPreview();
+    }
+
+    function updateCardPreview() {
+      const text = document.getElementById("draft").value.trim() || lastCard.text;
+      const intent = selectedIntent || lastCard.intent;
+      document.getElementById("cardMessage").textContent = `"${text}"`;
+      document.getElementById("cardIntent").textContent = `${intent.icon} ${intent.label} • sender-confirmed`;
+      document.getElementById("notifPreview").textContent = `Hemasai • ${intent.label}: ${text}`;
+    }
+
+    function sendMsg() {
+      const input = document.getElementById("draft");
+      const text = input.value.trim();
+      if (!text) return;
+      const el = document.createElement("div");
+      el.className = "msg me";
+      el.textContent = text;
+      if (selectedIntent) {
+        const pill = document.createElement("div");
+        pill.className = "intent-pill";
+        pill.textContent = `${selectedIntent.icon} ${selectedIntent.label} • sender-confirmed`;
+        el.appendChild(pill);
+        lastCard = { text, intent: selectedIntent };
+      } else {
+        lastCard = { text, intent: { id: "plain", icon: "•", label: "No tag (plain text)" } };
+      }
+      const box = document.getElementById("chatBox");
+      box.appendChild(el);
+      box.scrollTop = box.scrollHeight;
+      input.value = "";
+      selectedIntent = null;
+      document.getElementById("assistBox").style.display = "none";
+      renderChips();
+      updateCardPreview();
+    }
+
+    function sendClarify() {
+      if (clarifyLocked) {
+        document.getElementById("chatStatus").textContent = "Cooldown active — preventing repeated pressure.";
+        return;
+      }
+      const box = document.getElementById("chatBox");
+      const el = document.createElement("div");
+      el.className = "msg peer";
+      el.textContent = "Quick check — are you okay with this, or just replying fast?";
+      box.appendChild(el);
+      box.scrollTop = box.scrollHeight;
+      clarifyLocked = true;
+      document.getElementById("chatStatus").textContent = "Warm clarification sent (cooldown active for 10s in demo).";
+      setTimeout(() => { clarifyLocked = false; document.getElementById("chatStatus").textContent = ""; }, 10000);
+    }
+
+    function dismissHint() {
+      dismissedCount += 1;
+      document.getElementById("assistBox").style.display = "none";
+      document.getElementById("chatStatus").textContent =
+        dismissedCount >= 3
+          ? "Suppressed locally after 3 dismissals (stored only on-device)."
+          : `Dismissed (${dismissedCount}/3 before local auto-suppress).`;
+    }
+
+    function switchTab(name, btn) {
+      document.querySelectorAll(".tab").forEach(t => t.classList.remove("active"));
+      btn.classList.add("active");
+      document.getElementById("pane-chat").classList.toggle("active", name === "chat");
+      document.getElementById("pane-mood").classList.toggle("active", name === "mood");
+      document.getElementById("pane-privacy").classList.toggle("active", name === "privacy");
+    }
+
+    function setMood(m) {
+      currentMood = m;
+      renderChips();
+      document.getElementById("moodStatus").textContent = `Current mood: ${currentMood} • Visible to ${currentVis} • Expires in 8h`;
+    }
+
+    function setVis(v) {
+      currentVis = v;
+      renderChips();
+      document.getElementById("moodStatus").textContent = `Current mood: ${currentMood} • Visible to ${currentVis} • Expires in 8h`;
+    }
+
+    function copyShareCard() {
+      const text = `"${lastCard.text}" — ${lastCard.intent.label} (sender-confirmed on aura.)\nReply privately: https://aura.app/i/demo`;
+      navigator.clipboard?.writeText(text).then(() => {
+        document.getElementById("copyStatus").textContent = "Copied shareable intent card text!";
+      }).catch(() => {
+        document.getElementById("copyStatus").textContent = text;
+      });
+    }
+
+    renderChips();
+  </script>
+</body>
+</html>
