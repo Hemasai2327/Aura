@@ -21,26 +21,26 @@ Privacy-first, pair-first messaging built around **sender-confirmed intent**, lo
 ```bash
 # 1. Start PostgreSQL 16 and Redis 7
 cp .env.example .env
-npm run infra:up
+pnpm run infra:up
 
 # 2. Install dependencies
-npm install
+pnpm install
 
 # 3. Generate Prisma client & run initial migration
-npm --workspace=@aura/api run prisma:generate
-npm --workspace=@aura/api run prisma:migrate
+pnpm --filter @aura/api prisma:generate
+pnpm --filter @aura/api prisma:migrate
 
 # 4. Run backend API
-npm run dev:api
+pnpm run dev:api
 
 # 5. Run mobile app (Expo dev build)
-npm run dev:mobile
+pnpm run dev:mobile
 ```
 
 ## Testing
 
 ```bash
-npm test
+pnpm test
 ```
 
 ## Global & Compliance Checklist Baked In

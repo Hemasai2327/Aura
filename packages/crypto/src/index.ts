@@ -50,3 +50,7 @@ export function shouldRotateMoodSenderKey(
   // Rotate ONLY when a contact is removed from visibility (prevents viewing future moods)
   return previousAllowedIds.some((id) => !nextSet.has(id));
 }
+
+export { assertOpaquePushPayload, formatLockScreenNotification } from "./push-notification.js";
+export { AlphaEnvelopeAdapter, generateAlphaDeviceKeypair } from "./adapters/alpha-envelope.js";
+export { LibsignalAdapterStub } from "./adapters/libsignal.stub.js";

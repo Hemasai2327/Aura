@@ -1,6 +1,7 @@
 import {
   ConnectedSocket,
   MessageBody,
+  OnGatewayConnection,
   SubscribeMessage,
   WebSocketGateway,
   WebSocketServer,
@@ -8,21 +9,58 @@ import {
 import type { Server, Socket } from "socket.io";
 import type { EncryptedEnvelopeDTO } from "@aura/contracts";
 import { MessagesService } from "../messages/messages.service";
+import { PrismaService } from "../prisma.service";
 
 @WebSocketGateway({ cors: { origin: true } })
-export class ChatGateway {
+export class ChatGateway implements OnGatewayConnection {
   @WebSocketServer()
   server!: Server;
 
-  constructor(private readonly messages: MessagesService) {}
+  constructor(
+    private readonly messages: MessagesService,
+    private readonly prisma: PrismaService
+  ) {}
+
+  handleConnection(client: Socket) {
+    const userId = String(client.handshake.auth?.userId ?? "");
+    if (userId) {
+      client.join(`user:${userId}`);
+    }
+  }
 
   @SubscribeMessage("conversation.join")
-  handleJoin(
+  async handleJoin(
     @ConnectedSocket() client: Socket,
     @MessageBody() payload: { conversationId: string }
   ) {
+    const userId = String(client.handshake.auth?.userId ?? "");
+    if (!userId) return { error: "unauthorized" };
+    const member = await this.prisma.conversationMember.findUnique({
+      where: { conversationId_userId: { conversationId: payload.conversationId, userId } },
+    });
+    if (!member) return { error: "forbidden" };
     client.join(`conv:${payload.conversationId}`);
     return { joined: payload.conversationId };
+  }
+
+  async evictBlockedPair(userA: string, userB: string) {
+    const shared = await this.prisma.conversation.findMany({
+      where: {
+        AND: [
+          { members: { some: { userId: userA } } },
+          { members: { some: { userId: userB } } },
+        ],
+      },
+      select: { id: true },
+    });
+    for (const conv of shared) {
+      this.server.in(`user:${userA}`).socketsLeave(`conv:${conv.id}`);
+      this.server.in(`user:${userB}`).socketsLeave(`conv:${conv.id}`);
+    }
+  }
+
+  broadcastDeviceRevoked(userId: string, deviceId: string) {
+    this.server.to(`user:${userId}`).emit("device.revoked", { userId, deviceId });
   }
 
   @SubscribeMessage("message.send")

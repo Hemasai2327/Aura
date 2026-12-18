@@ -3,7 +3,7 @@ import type { IntentLabel } from "@aura/contracts";
 export interface AmbiguitySuggestion {
   isAmbiguous: boolean;
   confidence: number;
-  languageHint: "en" | "hinglish" | "tanglish" | "mixed";
+  languageHint: "en" | "hinglish" | "tanglish" | "tenglish" | "mixed";
   suggestedIntents: IntentLabel[];
   reason: string;
   suppressedByUser: boolean;
@@ -16,6 +16,8 @@ export interface LocalSuppressionState {
 }
 
 const DISMISSAL_SUPPRESS_THRESHOLD = 3;
+/** Precision-over-recall gate: stay silent unless ambiguity confidence is high. */
+const MIN_SUGGESTION_CONFIDENCE = 0.80;
 
 const CRISIS_GUARD_PATTERNS: RegExp[] = [
   /\b(kill myself|want to die|end my life|self[- ]harm|hurt myself)\b/i,
@@ -72,6 +74,20 @@ const AMBIGUITY_RULES: PatternRule[] = [
     suggestedIntents: ["agreeing", "reassuring", "calm", "busy"],
     reason: "Short Tanglish confirmations often benefit from an explicit tone hint.",
   },
+  {
+    pattern: /^(parledu|avunu|chuddam|cheppu|em ledhu|em ledu)\.?$/i,
+    languageHint: "tenglish",
+    confidence: 0.86,
+    suggestedIntents: ["agreeing", "reassuring", "calm", "neutral"],
+    reason: "Brief Telugu/Tenglish replies can sound flat without a quick tone tag.",
+  },
+  {
+    pattern: /^(vale|bueno|esta bien|sige|oo nga|ok lang)\.?$/i,
+    languageHint: "mixed",
+    confidence: 0.85,
+    suggestedIntents: ["agreeing", "calm", "reassuring"],
+    reason: "Short mixed-language acknowledgements often read ambiguously.",
+  },
 ];
 
 export function normalizeDraft(raw: string): string {
@@ -115,7 +131,7 @@ export function detectAmbiguityLocally(
   const dismissalCount = suppression.dismissals[key] ?? 0;
 
   for (const rule of AMBIGUITY_RULES) {
-    if (rule.pattern.test(normalized)) {
+    if (rule.pattern.test(normalized) && rule.confidence >= MIN_SUGGESTION_CONFIDENCE) {
       const suppressed = dismissalCount >= DISMISSAL_SUPPRESS_THRESHOLD;
       return {
         isAmbiguous: !suppressed,

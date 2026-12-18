@@ -1,4 +1,4 @@
-import { Injectable, ForbiddenException } from "@nestjs/common";
+import { Injectable, ForbiddenException, NotFoundException } from "@nestjs/common";
 import { PrismaService } from "../prisma.service";
 import type { EncryptedEnvelopeDTO, ServerMessageEnvelope } from "@aura/contracts";
 import { assertZeroPlaintextPayload } from "@aura/crypto";
@@ -76,13 +76,75 @@ export class MessagesService {
     return this.toServerDTO(stored);
   }
 
-  async syncSince(conversationId: string, afterSeq: number, limit = 50): Promise<ServerMessageEnvelope[]> {
+  async syncSince(
+    userId: string,
+    conversationId: string,
+    afterSeq: number,
+    limit = 50
+  ): Promise<ServerMessageEnvelope[]> {
+    const member = await this.prisma.conversationMember.findUnique({
+      where: { conversationId_userId: { conversationId, userId } },
+    });
+    if (!member) {
+      throw new ForbiddenException("Not a member of this conversation.");
+    }
+
     const rows = await this.prisma.messageEnvelope.findMany({
       where: { conversationId, serverSeq: { gt: afterSeq } },
       orderBy: { serverSeq: "asc" },
       take: Math.min(limit, 100),
     });
     return rows.map((r) => this.toServerDTO(r));
+  }
+
+  async editEncryptedEnvelope(
+    senderUserId: string,
+    messageId: string,
+    dto: Pick<EncryptedEnvelopeDTO, "ciphertextB64" | "nonceB64" | "authTagB64" | "keyId">
+  ): Promise<ServerMessageEnvelope> {
+    assertZeroPlaintextPayload(dto as unknown as Record<string, unknown>);
+    const existing = await this.prisma.messageEnvelope.findUnique({ where: { id: messageId } });
+    if (!existing) throw new NotFoundException("Message envelope not found.");
+    if (existing.senderUserId !== senderUserId) {
+      throw new ForbiddenException("Only the sender can update this message envelope.");
+    }
+
+    const updated = await this.prisma.messageEnvelope.update({
+      where: { id: messageId },
+      data: {
+        ciphertextB64: dto.ciphertextB64,
+        nonceB64: dto.nonceB64,
+        authTagB64: dto.authTagB64,
+        keyId: dto.keyId,
+      },
+    });
+    return this.toServerDTO(updated);
+  }
+
+  async tombstoneEncryptedEnvelope(
+    senderUserId: string,
+    messageId: string,
+    dto?: Partial<Pick<EncryptedEnvelopeDTO, "ciphertextB64" | "nonceB64" | "authTagB64" | "keyId">>
+  ): Promise<{ id: string; status: "tombstoned" }> {
+    if (dto) {
+      assertZeroPlaintextPayload(dto as unknown as Record<string, unknown>);
+    }
+    const existing = await this.prisma.messageEnvelope.findUnique({ where: { id: messageId } });
+    if (!existing) throw new NotFoundException("Message envelope not found.");
+    if (existing.senderUserId !== senderUserId) {
+      throw new ForbiddenException("Only the sender can delete this message envelope.");
+    }
+
+    await this.prisma.messageEnvelope.update({
+      where: { id: messageId },
+      data: {
+        ciphertextB64: dto?.ciphertextB64 ?? "",
+        nonceB64: dto?.nonceB64 ?? "",
+        authTagB64: dto?.authTagB64 ?? "",
+        keyId: dto?.keyId ?? existing.keyId,
+      },
+    });
+    return { id: messageId, status: "tombstoned" };
   }
 
   private toServerDTO(row: {

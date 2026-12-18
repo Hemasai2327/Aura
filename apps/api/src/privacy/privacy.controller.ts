@@ -1,10 +1,14 @@
 import { Body, Controller, Delete, Headers, Param, Post } from "@nestjs/common";
 import { PrismaService } from "../prisma.service";
+import { ChatGateway } from "../realtime/chat.gateway";
 import type { ReportAbuseDTO } from "@aura/contracts";
 
 @Controller()
 export class PrivacyController {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly chatGateway: ChatGateway
+  ) {}
 
   @Post("blocks/:blockedId")
   async blockUser(
@@ -16,6 +20,7 @@ export class PrivacyController {
       update: {},
       create: { blockerId, blockedId },
     });
+    await this.chatGateway.evictBlockedPair(blockerId, blockedId);
     return { status: "blocked", blockedId };
   }
 
@@ -37,6 +42,7 @@ export class PrivacyController {
       where: { id: deviceId, userId },
       data: { revokedAt: new Date() },
     });
+    this.chatGateway.broadcastDeviceRevoked(userId, deviceId);
     return { status: "revoked", deviceId };
   }
 

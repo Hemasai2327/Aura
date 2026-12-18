@@ -190,11 +190,15 @@
           <div id="cardIntent" class="intent-pill">✓ Agreeing • warm & clear</div>
           <div class="notif">
             <div class="notif-title">
-              <span>Lock-screen preview (decrypted locally)</span>
+              <span id="notifModeLabel">Lock-screen preview (decrypted locally)</span>
               <span>now</span>
             </div>
             <div id="notifPreview">Hemasai • Agreeing: Okay.</div>
           </div>
+          <label style="display:flex; align-items:center; gap:8px; margin-top:10px; font-size:12px; color:var(--muted); cursor:pointer;">
+            <input id="hideLockContent" type="checkbox" onchange="updateCardPreview()" />
+            Hide content &amp; intent on lock screen (privacy-max fallback)
+          </label>
         </div>
 
         <button class="primary" style="width:100%; padding:12px;" onclick="copyShareCard()">Copy Shareable WhatsApp / DM Message</button>
@@ -267,9 +271,15 @@
     function updateCardPreview() {
       const text = document.getElementById("draft").value.trim() || lastCard.text;
       const intent = selectedIntent || lastCard.intent;
+      const hideLock = document.getElementById("hideLockContent")?.checked;
       document.getElementById("cardMessage").textContent = `"${text}"`;
       document.getElementById("cardIntent").textContent = `${intent.icon} ${intent.label} • sender-confirmed`;
-      document.getElementById("notifPreview").textContent = `Hemasai • ${intent.label}: ${text}`;
+      document.getElementById("notifModeLabel").textContent = hideLock
+        ? "Lock-screen preview (privacy-max fallback)"
+        : "Lock-screen preview (decrypted locally)";
+      document.getElementById("notifPreview").textContent = hideLock
+        ? "New message from Hemasai"
+        : `Hemasai • ${intent.label}: ${text}`;
     }
 
     function sendMsg() {

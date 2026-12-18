@@ -123,3 +123,26 @@ export const CLARIFY_TEMPLATES = [
   "Want to make sure I read your tone right. All good?",
   "No rush at all — should we talk this through later?",
 ] as const;
+
+/**
+ * Opaque push wake payload sent by AURA backend via APNs (mutable-content: 1)
+ * or FCM (data-only message). Zero plaintext message or intent fields allowed.
+ */
+export interface EncryptedPushWakePayload {
+  type: "aura.message.wake" | "aura.mood.wake";
+  conversationId?: string;
+  messageId?: string;
+  senderUserId: string;
+  senderDisplayName: string;
+  cipherVersion: EncryptedEnvelopeDTO["cipherVersion"];
+  ciphertextB64: string;
+  nonceB64: string;
+  authTagB64: string;
+  keyId: string;
+}
+
+export interface LockScreenNotificationDisplay {
+  title: string;
+  body: string;
+  isFallback: boolean;
+}

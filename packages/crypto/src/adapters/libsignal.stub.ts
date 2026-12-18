@@ -1,4 +1,4 @@
-import type { AuraCryptoAdapter } from "../index";
+import type { AuraCryptoAdapter } from "../index.js";
 import type { DecryptedMessagePayload, EncryptedEnvelopeDTO } from "@aura/contracts";
 
 /**

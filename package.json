@@ -2,17 +2,14 @@
   "name": "aura-monorepo",
   "version": "0.1.0",
   "private": true,
+  "packageManager": "pnpm@11.5.2",
   "description": "Project AURA — Privacy-first, pair-first messaging with sender-confirmed intent and optional local expression.",
-  "workspaces": [
-    "apps/*",
-    "packages/*"
-  ],
   "scripts": {
-    "build": "npm run build --workspaces --if-present",
-    "test": "npm run test --workspaces --if-present",
-    "typecheck": "npm run typecheck --workspaces --if-present",
-    "dev:api": "npm --workspace=@aura/api run start:dev",
-    "dev:mobile": "npm --workspace=@aura/mobile run start",
+    "build": "pnpm -r --if-present build",
+    "test": "pnpm -r --if-present test",
+    "typecheck": "pnpm -r --if-present typecheck",
+    "dev:api": "pnpm --filter @aura/api start:dev",
+    "dev:mobile": "pnpm --filter @aura/mobile start",
     "infra:up": "docker compose up -d",
     "infra:down": "docker compose down"
   },

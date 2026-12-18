@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>aura. — Account &amp; Data Deletion Request</title>
+  <style>
+    :root {
+      --bg: #0f0b1d;
+      --surface: #19132e;
+      --border: #362c5d;
+      --text: #f5f2ff;
+      --muted: #b4abd4;
+      --lavender: #b9a6ff;
+      --mint: #8cf2bd;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      display: grid;
+      place-items: center;
+      min-height: 100vh;
+      padding: 24px;
+    }
+    .card {
+      max-width: 560px;
+      width: 100%;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 28px;
+    }
+    h1 { margin: 0 0 8px; font-size: 24px; }
+    p, li { color: var(--muted); font-size: 14px; line-height: 1.6; }
+    label { display: block; font-size: 13px; margin: 14px 0 6px; color: var(--lavender); }
+    input {
+      width: 100%;
+      background: #120d23;
+      border: 1px solid var(--border);
+      color: #fff;
+      border-radius: 12px;
+      padding: 11px 14px;
+      font-size: 14px;
+    }
+    button {
+      margin-top: 16px;
+      width: 100%;
+      background: var(--lavender);
+      color: #120d23;
+      border: none;
+      border-radius: 12px;
+      padding: 12px;
+      font-weight: 700;
+      cursor: pointer;
+      font-size: 14px;
+    }
+    .status { margin-top: 12px; color: var(--mint); font-size: 13px; min-height: 18px; }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <h1>aura<span style="color:var(--mint)">.</span> Account Deletion</h1>
+    <p>In-app deletion is available anytime under <strong>Profile → Delete Account</strong> (<code>DELETE /v1/account</code>). If you no longer have the app installed, submit your handle below to initiate deletion.</p>
+    <ul>
+      <li><strong>Deleted immediately:</strong> Account profile, device keys, prekeys, invite tokens, mood envelopes, and consent records.</li>
+      <li><strong>Retained only if legally required:</strong> Minimal abuse-report proofs explicitly submitted by a reporter.</li>
+    </ul>
+    <form onsubmit="submitDeletion(event)">
+      <label for="handle">AURA Handle (e.g. @ananya)</label>
+      <input id="handle" type="text" required placeholder="@yourhandle" />
+      <label for="reason">Optional note</label>
+      <input id="reason" type="text" placeholder="Optional reason" />
+      <button type="submit">Request Account Deletion</button>
+    </form>
+    <div id="status" class="status" role="status"></div>
+  </main>
+  <script>
+    function submitDeletion(e) {
+      e.preventDefault();
+      const handle = document.getElementById("handle").value.trim();
+      document.getElementById("status").textContent =
+        `Deletion request recorded for ${handle}. Verify via your registered recovery email to complete permanent erasure.`;
+    }
+  </script>
+</body>
+</html>
+
