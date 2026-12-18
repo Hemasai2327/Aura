@@ -1,0 +1,125 @@
+export const INTENT_LABELS = [
+  "agreeing",
+  "reassuring",
+  "calm",
+  "joking",
+  "affectionate",
+  "busy",
+  "apologetic",
+  "supportive",
+  "serious",
+  "neutral",
+  "frustrated",
+] as const;
+
+export type IntentLabel = (typeof INTENT_LABELS)[number];
+
+export interface IntentMetadata {
+  label: IntentLabel;
+  customText?: string;
+  source: "user_confirmed";
+  iconKey: string;
+}
+
+export type MessageSubtype =
+  | "text"
+  | "clarification_request"
+  | "clarification_response"
+  | "edit_revision"
+  | "tombstone_delete";
+
+export interface DecryptedMessagePayload {
+  schemaVersion: 1;
+  subtype: MessageSubtype;
+  messageId: string;
+  text: string;
+  replyToMessageId?: string;
+  intent?: IntentMetadata;
+  animationId?: string;
+  clarificationTargetId?: string;
+  clarificationStatus?: "asked" | "answered" | "dismissed_silent";
+  editedAt?: string;
+}
+
+export interface EncryptedEnvelopeDTO {
+  conversationId: string;
+  clientMsgId: string;
+  senderDeviceId: string;
+  cipherVersion: "alpha-envelope-v1" | "signal-dr-v1" | "mls-v1";
+  ciphertextB64: string;
+  nonceB64: string;
+  authTagB64: string;
+  keyId: string;
+  createdAtClient: string;
+}
+
+export interface ServerMessageEnvelope {
+  id: string;
+  conversationId: string;
+  clientMsgId: string;
+  serverSeq: number;
+  senderUserId: string;
+  senderDeviceId: string;
+  cipherVersion: EncryptedEnvelopeDTO["cipherVersion"];
+  ciphertextB64: string;
+  nonceB64: string;
+  authTagB64: string;
+  keyId: string;
+  createdAt: string;
+}
+
+export type MoodVisibility = "only_me" | "selected_contacts" | "accepted_contacts";
+
+export interface EncryptedMoodUpdateDTO {
+  visibility: MoodVisibility;
+  visibilityKeyId: string;
+  ciphertextB64: string;
+  nonceB64: string;
+  expiresAt: string;
+}
+
+export interface ReportAbuseDTO {
+  reportedUserId: string;
+  reason: "harassment" | "coercion" | "impersonation" | "spam" | "other";
+  messageFrankingProof?: {
+    messageId: string;
+    senderSignatureB64: string;
+    userApprovedExcerpt: string;
+    timestamp: string;
+  };
+}
+
+export const ZERO_KNOWLEDGE_EVENTS = [
+  "pair_invite_created",
+  "pair_invite_accepted",
+  "message_sent_ack",
+  "message_delivered_count",
+  "intent_attached_count",
+  "clarify_request_count",
+  "mood_updated_count",
+  "camera_session_started",
+  "camera_fallback_low_light",
+] as const;
+
+export type ZeroKnowledgeEventName = (typeof ZERO_KNOWLEDGE_EVENTS)[number];
+
+export interface SocketEventMap {
+  "message.send": EncryptedEnvelopeDTO;
+  "message.accepted": { clientMsgId: string; messageId: string; serverSeq: number; createdAt: string };
+  "message.received": ServerMessageEnvelope;
+  "message.delivered": { messageId: string; conversationId: string; deliveredAt: string };
+  "message.read": { messageId: string; conversationId: string; readAt: string };
+  "typing.started": { conversationId: string; userId: string };
+  "typing.stopped": { conversationId: string; userId: string };
+  "presence.updated": { userId: string; status: "online" | "offline" };
+  "connection.requested": { requestId: string; fromUserId: string };
+  "connection.accepted": { conversationId: string; peerUserId: string };
+  "mood.updated": { userId: string; visibilityKeyId: string; expiresAt: string };
+  "device.revoked": { userId: string; deviceId: string };
+}
+
+export const CLARIFY_TEMPLATES = [
+  "Quick check — are you okay with this, or just replying fast?",
+  "Want to make sure I read your tone right. All good?",
+  "No rush at all — should we talk this through later?",
+] as const;

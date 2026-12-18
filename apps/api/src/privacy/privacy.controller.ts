@@ -1,0 +1,67 @@
+import { Body, Controller, Delete, Headers, Param, Post } from "@nestjs/common";
+import { PrismaService } from "../prisma.service";
+import type { ReportAbuseDTO } from "@aura/contracts";
+
+@Controller()
+export class PrivacyController {
+  constructor(private readonly prisma: PrismaService) {}
+
+  @Post("blocks/:blockedId")
+  async blockUser(
+    @Headers("x-aura-user-id") blockerId: string,
+    @Param("blockedId") blockedId: string
+  ) {
+    await this.prisma.blockedUser.upsert({
+      where: { blockerId_blockedId: { blockerId, blockedId } },
+      update: {},
+      create: { blockerId, blockedId },
+    });
+    return { status: "blocked", blockedId };
+  }
+
+  @Delete("blocks/:blockedId")
+  async unblockUser(
+    @Headers("x-aura-user-id") blockerId: string,
+    @Param("blockedId") blockedId: string
+  ) {
+    await this.prisma.blockedUser.deleteMany({ where: { blockerId, blockedId } });
+    return { status: "unblocked", blockedId };
+  }
+
+  @Delete("devices/:deviceId")
+  async revokeDevice(
+    @Headers("x-aura-user-id") userId: string,
+    @Param("deviceId") deviceId: string
+  ) {
+    await this.prisma.device.updateMany({
+      where: { id: deviceId, userId },
+      data: { revokedAt: new Date() },
+    });
+    return { status: "revoked", deviceId };
+  }
+
+  @Post("reports")
+  async reportAbuse(
+    @Headers("x-aura-user-id") reporterUserId: string,
+    @Body() dto: ReportAbuseDTO
+  ) {
+    const report = await this.prisma.abuseReport.create({
+      data: {
+        reporterUserId,
+        reportedUserId: dto.reportedUserId,
+        reason: dto.reason,
+        messageId: dto.messageFrankingProof?.messageId,
+        senderSignatureB64: dto.messageFrankingProof?.senderSignatureB64,
+        userApprovedExcerpt: dto.messageFrankingProof?.userApprovedExcerpt,
+      },
+    });
+    return { reportId: report.id, status: "received" };
+  }
+
+  /** App Store & Google Play mandatory in-app account deletion endpoint */
+  @Delete("account")
+  async deleteAccount(@Headers("x-aura-user-id") userId: string) {
+    await this.prisma.user.delete({ where: { id: userId } });
+    return { status: "deleted", deletedAt: new Date().toISOString() };
+  }
+}

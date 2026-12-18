@@ -1,0 +1,21 @@
+{
+  "expo": {
+    "name": "AURA",
+    "slug": "aura-messaging",
+    "scheme": "aura",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#141024",
+    "plugins": ["expo-router", "expo-secure-store"],
+    "ios": {
+      "bundleIdentifier": "app.aura.messaging",
+      "infoPlist": {
+        "NSCameraUsageDescription": "Optional on-device expression mirror only while you actively preview an avatar. Raw frames never leave your device."
+      }
+    },
+    "android": {
+      "package": "app.aura.messaging"
+    }
+  }
+}

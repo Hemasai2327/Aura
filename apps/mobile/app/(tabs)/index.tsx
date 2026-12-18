@@ -1,0 +1,146 @@
+import { useMemo, useState } from "react";
+import { Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { CLARIFY_TEMPLATES, type IntentLabel } from "@aura/contracts";
+import { detectAmbiguityLocally } from "@aura/emotion-context";
+
+interface LocalMessage {
+  id: string;
+  sender: "me" | "peer";
+  text: string;
+  intent?: IntentLabel;
+}
+
+const QUICK_INTENTS: Array<{ label: IntentLabel; icon: string; display: string }> = [
+  { label: "agreeing", icon: "✓", display: "Agreeing" },
+  { label: "reassuring", icon: "◌", display: "Reassuring" },
+  { label: "calm", icon: "≈", display: "Calm" },
+  { label: "joking", icon: "☺", display: "Joking" },
+  { label: "busy", icon: "◷", display: "Busy" },
+  { label: "supportive", icon: "♡", display: "Supportive" },
+];
+
+export default function ChatsScreen() {
+  const [draft, setDraft] = useState("");
+  const [selectedIntent, setSelectedIntent] = useState<IntentLabel | undefined>();
+  const [messages, setMessages] = useState<LocalMessage[]>([
+    { id: "1", sender: "peer", text: "Are you busy today?" },
+    { id: "2", sender: "me", text: "A little busy.", intent: "reassuring" },
+  ]);
+  const [clarifyCooldown, setClarifyCooldown] = useState(false);
+
+  const ambiguity = useMemo(() => detectAmbiguityLocally(draft, "ananya"), [draft]);
+
+  function handleSend() {
+    const trimmed = draft.trim();
+    if (!trimmed) return;
+    setMessages((prev) => [
+      ...prev,
+      { id: String(Date.now()), sender: "me", text: trimmed, intent: selectedIntent },
+    ]);
+    setDraft("");
+    setSelectedIntent(undefined);
+  }
+
+  function handleClarify(target: LocalMessage) {
+    if (clarifyCooldown) return;
+    setMessages((prev) => [
+      ...prev,
+      {
+        id: String(Date.now()),
+        sender: "me",
+        text: `Clarify "${target.text}": ${CLARIFY_TEMPLATES[0]}`,
+      },
+    ]);
+    setClarifyCooldown(true);
+    setTimeout(() => setClarifyCooldown(false), 30_000);
+  }
+
+  return (
+    <SafeAreaView style={styles.root}>
+      <ScrollView contentContainerStyle={styles.list}>
+        <Text style={styles.meta}>Ananya • Alpha envelope encryption (not full E2EE yet)</Text>
+        {messages.map((m) => (
+          <Pressable
+            key={m.id}
+            onLongPress={() => m.sender === "peer" && handleClarify(m)}
+            style={[styles.bubble, m.sender === "me" ? styles.mine : styles.theirs]}
+          >
+            <Text style={styles.bubbleText}>{m.text}</Text>
+            {m.intent ? (
+              <Text style={styles.intentTag}>
+                {m.intent.charAt(0).toUpperCase() + m.intent.slice(1)} • sender-confirmed
+              </Text>
+            ) : null}
+          </Pressable>
+        ))}
+      </ScrollView>
+
+      {ambiguity.isAmbiguous ? (
+        <View style={styles.assistPill}>
+          <Text style={styles.assistText}>AURA Assist (local): {ambiguity.reason}</Text>
+          <View style={styles.chipRow}>
+            {ambiguity.suggestedIntents.map((label) => (
+              <Pressable
+                key={label}
+                onPress={() => setSelectedIntent(label)}
+                style={[styles.chip, selectedIntent === label && styles.chipActive]}
+              >
+                <Text style={styles.chipText}>{label}</Text>
+              </Pressable>
+            ))}
+          </View>
+        </View>
+      ) : null}
+
+      <View style={styles.intentBar}>
+        {QUICK_INTENTS.map((item) => (
+          <Pressable
+            key={item.label}
+            accessibilityLabel={`Attach intent ${item.display}`}
+            onPress={() => setSelectedIntent(selectedIntent === item.label ? undefined : item.label)}
+            style={[styles.chip, selectedIntent === item.label && styles.chipActive]}
+          >
+            <Text style={styles.chipText}>
+              {item.icon} {item.display}
+            </Text>
+          </Pressable>
+        ))}
+      </View>
+
+      <View style={styles.composer}>
+        <TextInput
+          value={draft}
+          onChangeText={setDraft}
+          placeholder="Type a message..."
+          placeholderTextColor="#8B82B2"
+          style={styles.input}
+        />
+        <Pressable onPress={handleSend} style={styles.sendBtn}>
+          <Text style={styles.sendLabel}>SEND</Text>
+        </Pressable>
+      </View>
+    </SafeAreaView>
+  );
+}
+
+const styles = StyleSheet.create({
+  root: { flex: 1, backgroundColor: "#141024" },
+  list: { padding: 16, gap: 10 },
+  meta: { color: "#A6F4C5", fontSize: 12, textAlign: "center", marginBottom: 8 },
+  bubble: { padding: 12, borderRadius: 16, maxWidth: "82%" },
+  mine: { alignSelf: "flex-end", backgroundColor: "#6B4EE6" },
+  theirs: { alignSelf: "flex-start", backgroundColor: "#241E3D" },
+  bubbleText: { color: "#F6F4FF", fontSize: 16 },
+  intentTag: { color: "#A6F4C5", fontSize: 12, marginTop: 6 },
+  assistPill: { marginHorizontal: 12, marginBottom: 8, padding: 10, borderRadius: 12, backgroundColor: "#221C3A", borderWidth: 1, borderColor: "#463B76" },
+  assistText: { color: "#D9D2F8", fontSize: 12, marginBottom: 6 },
+  intentBar: { flexDirection: "row", flexWrap: "wrap", gap: 6, paddingHorizontal: 12, paddingBottom: 8 },
+  chipRow: { flexDirection: "row", gap: 6, flexWrap: "wrap" },
+  chip: { paddingVertical: 6, paddingHorizontal: 10, borderRadius: 999, backgroundColor: "#231D3B", borderWidth: 1, borderColor: "#3D3368" },
+  chipActive: { backgroundColor: "#355E4B", borderColor: "#A6F4C5" },
+  chipText: { color: "#EFEBFF", fontSize: 12 },
+  composer: { flexDirection: "row", padding: 12, gap: 8, borderTopWidth: 1, borderTopColor: "#2D254D" },
+  input: { flex: 1, backgroundColor: "#211B38", color: "#FFFFFF", borderRadius: 20, paddingHorizontal: 14, paddingVertical: 10 },
+  sendBtn: { backgroundColor: "#8B72F2", borderRadius: 20, paddingHorizontal: 18, justifyContent: "center" },
+  sendLabel: { color: "#141024", fontWeight: "700" },
+});
