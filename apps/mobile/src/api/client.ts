@@ -117,6 +117,32 @@ export class AuraApiClient {
     return this.request("/invites", { method: "POST" });
   }
 
+  static async register(
+    baseUrl: string,
+    payload: {
+      handle: string;
+      emailHash: string;
+      ageConfirmed18Plus: boolean;
+      platform: "ios" | "android" | "web";
+      identityKey: string;
+    }
+  ): Promise<{ userId: string; deviceId: string; handle: string; identityKey: string }> {
+    const res = await fetch(`${baseUrl}/auth/register`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      throw new Error(`AURA Register ${res.status}: ${await res.text()}`);
+    }
+    return (await res.json()) as {
+      userId: string;
+      deviceId: string;
+      handle: string;
+      identityKey: string;
+    };
+  }
+
   async getPeerIdentityKey(peerUserId: string): Promise<string | null> {
     const res = await this.request<{ devices: Array<{ identityKey: string }> }>(
       `/auth/devices/${encodeURIComponent(peerUserId)}`
