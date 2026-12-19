@@ -62,6 +62,9 @@ importers:
       '@aura/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
+      '@aura/crypto':
+        specifier: workspace:*
+        version: link:../../packages/crypto
       '@aura/emotion-context':
         specifier: workspace:*
         version: link:../../packages/emotion-context

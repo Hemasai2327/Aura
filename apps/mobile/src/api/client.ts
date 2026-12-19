@@ -1,0 +1,140 @@
+import type {
+  DecryptedMessagePayload,
+  EncryptedMoodUpdateDTO,
+  ReportAbuseDTO,
+  ServerMessageEnvelope,
+} from "@aura/contracts";
+import { AlphaEnvelopeAdapter } from "@aura/crypto";
+import {
+  enqueueOutboxEnvelope,
+  listOutboxEnvelopes,
+  removeOutboxEnvelope,
+} from "../storage/localDb";
+
+const DEFAULT_API_BASE = "http://localhost:4000/v1";
+
+export class AuraApiClient {
+  private readonly crypto = new AlphaEnvelopeAdapter();
+
+  constructor(
+    private readonly userId: string,
+    private readonly deviceId: string,
+    private readonly baseUrl = DEFAULT_API_BASE
+  ) {}
+
+  private async request<T>(path: string, init?: RequestInit): Promise<T> {
+    const res = await fetch(`${this.baseUrl}${path}`, {
+      ...init,
+      headers: {
+        "content-type": "application/json",
+        "x-aura-user-id": this.userId,
+        ...(init?.headers ?? {}),
+      },
+    });
+    if (!res.ok) {
+      throw new Error(`AURA API ${res.status}: ${await res.text()}`);
+    }
+    return (await res.json()) as T;
+  }
+
+  async sendEncryptedMessage(
+    conversationId: string,
+    clientMsgId: string,
+    peerPublicKeyB64: string,
+    payload: DecryptedMessagePayload
+  ): Promise<ServerMessageEnvelope | null> {
+    const envelope = await this.crypto.encryptMessageEnvelope(
+      conversationId,
+      clientMsgId,
+      this.deviceId,
+      peerPublicKeyB64,
+      payload
+    );
+
+    // Durable local queue first so offline sends survive app restarts
+    await enqueueOutboxEnvelope(clientMsgId, conversationId, JSON.stringify(envelope));
+
+    try {
+      const ack = await this.request<ServerMessageEnvelope>("/messages", {
+        method: "POST",
+        body: JSON.stringify(envelope),
+      });
+      await removeOutboxEnvelope(clientMsgId);
+      return ack;
+    } catch {
+      return null;
+    }
+  }
+
+  async flushOutbox(): Promise<number> {
+    const pending = await listOutboxEnvelopes();
+    let flushed = 0;
+    for (const item of pending) {
+      try {
+        await this.request<ServerMessageEnvelope>("/messages", {
+          method: "POST",
+          body: item.envelopeJson,
+        });
+        await removeOutboxEnvelope(item.clientMsgId);
+        flushed += 1;
+      } catch {
+        break;
+      }
+    }
+    return flushed;
+  }
+
+  async syncAndDecrypt(
+    conversationId: string,
+    afterSeq: number,
+    localPrivateKeyB64: string
+  ): Promise<Array<{ envelope: ServerMessageEnvelope; decrypted: DecryptedMessagePayload }>> {
+    const envelopes = await this.request<ServerMessageEnvelope[]>(
+      `/messages/sync?conversationId=${encodeURIComponent(conversationId)}&afterSeq=${afterSeq}`
+    );
+    const out: Array<{ envelope: ServerMessageEnvelope; decrypted: DecryptedMessagePayload }> = [];
+    for (const envelope of envelopes) {
+      const decrypted = await this.crypto.decryptMessageEnvelope(
+        {
+          conversationId: envelope.conversationId,
+          clientMsgId: envelope.clientMsgId,
+          senderDeviceId: envelope.senderDeviceId,
+          cipherVersion: envelope.cipherVersion,
+          ciphertextB64: envelope.ciphertextB64,
+          nonceB64: envelope.nonceB64,
+          authTagB64: envelope.authTagB64,
+          keyId: envelope.keyId,
+          createdAtClient: envelope.createdAt,
+        },
+        localPrivateKeyB64
+      );
+      out.push({ envelope, decrypted });
+    }
+    return out;
+  }
+
+  createInvite(): Promise<{ inviteUrl: string; expiresAt: string }> {
+    return this.request("/invites", { method: "POST" });
+  }
+
+  redeemInvite(token: string): Promise<{ conversationId: string; peerUserId: string }> {
+    return this.request(`/invites/${encodeURIComponent(token)}/redeem`, { method: "POST" });
+  }
+
+  updateMood(dto: EncryptedMoodUpdateDTO): Promise<{ status: string; expiresAt: string }> {
+    return this.request("/moods", { method: "POST", body: JSON.stringify(dto) });
+  }
+
+  blockUser(blockedId: string): Promise<{ status: string }> {
+    return this.request(`/blocks/${encodeURIComponent(blockedId)}`, { method: "POST" });
+  }
+
+  reportAbuse(dto: ReportAbuseDTO): Promise<{ reportId: string; status: string }> {
+    return this.request("/reports", { method: "POST", body: JSON.stringify(dto) });
+  }
+
+  deleteAccount(): Promise<{ status: string; deletedAt: string }> {
+    return this.request("/account", { method: "DELETE" });
+  }
+}
+

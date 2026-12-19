@@ -1,7 +1,20 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { CLARIFY_TEMPLATES, type IntentLabel } from "@aura/contracts";
-import { detectAmbiguityLocally } from "@aura/emotion-context";
+import {
+  detectAmbiguityLocally,
+  recordLocalDismissal,
+  type LocalSuppressionState,
+} from "@aura/emotion-context";
+import {
+  incrementLocalSuppression,
+  loadConversationMessages,
+  loadSuppressionState,
+  saveLocalMessage,
+} from "../../src/storage/localDb";
+
+const DEMO_CONVERSATION_ID = "conv-ananya";
+const DEMO_CONTACT_ID = "ananya";
 
 interface LocalMessage {
   id: string;
@@ -27,18 +40,52 @@ export default function ChatsScreen() {
     { id: "2", sender: "me", text: "A little busy.", intent: "reassuring" },
   ]);
   const [clarifyCooldown, setClarifyCooldown] = useState(false);
+  const [suppression, setSuppression] = useState<LocalSuppressionState>({ dismissals: {} });
 
-  const ambiguity = useMemo(() => detectAmbiguityLocally(draft, "ananya"), [draft]);
+  useEffect(() => {
+    void (async () => {
+      try {
+        const [storedMsgs, storedSupp] = await Promise.all([
+          loadConversationMessages(DEMO_CONVERSATION_ID),
+          loadSuppressionState(),
+        ]);
+        if (storedMsgs.length > 0) {
+          setMessages(storedMsgs);
+        }
+        setSuppression(storedSupp);
+      } catch {
+        // Fallback to in-memory seed if SQLite is unavailable in web preview
+      }
+    })();
+  }, []);
+
+  const ambiguity = useMemo(
+    () => detectAmbiguityLocally(draft, DEMO_CONTACT_ID, suppression),
+    [draft, suppression]
+  );
 
   function handleSend() {
     const trimmed = draft.trim();
     if (!trimmed) return;
-    setMessages((prev) => [
-      ...prev,
-      { id: String(Date.now()), sender: "me", text: trimmed, intent: selectedIntent },
-    ]);
+    const msg: LocalMessage = {
+      id: String(Date.now()),
+      sender: "me",
+      text: trimmed,
+      intent: selectedIntent,
+    };
+    setMessages((prev) => [...prev, msg]);
+    void saveLocalMessage({
+      ...msg,
+      conversationId: DEMO_CONVERSATION_ID,
+      createdAt: Date.now(),
+    }).catch(() => {});
     setDraft("");
     setSelectedIntent(undefined);
+  }
+
+  function handleDismissAssist() {
+    setSuppression((prev) => recordLocalDismissal(prev, DEMO_CONTACT_ID, draft));
+    void incrementLocalSuppression(DEMO_CONTACT_ID, draft).catch(() => {});
   }
 
   function handleClarify(target: LocalMessage) {
@@ -88,6 +135,9 @@ export default function ChatsScreen() {
                 <Text style={styles.chipText}>{label}</Text>
               </Pressable>
             ))}
+            <Pressable onPress={handleDismissAssist} style={styles.chip}>
+              <Text style={styles.chipText}>Dismiss</Text>
+            </Pressable>
           </View>
         </View>
       ) : null}

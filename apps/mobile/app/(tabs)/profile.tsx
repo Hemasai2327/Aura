@@ -1,10 +1,36 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Pressable, SafeAreaView, StyleSheet, Switch, Text, View } from "react-native";
+import { getPrivacyPref, setPrivacyPref } from "../../src/storage/securePrefs";
 
 export default function ProfileScreen() {
   const [hideLockContent, setHideLockContent] = useState(false);
   const [antiScreenshot, setAntiScreenshot] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState(false);
+
+  useEffect(() => {
+    void (async () => {
+      try {
+        const [hideLock, antiShot] = await Promise.all([
+          getPrivacyPref("hideLockContent"),
+          getPrivacyPref("antiScreenshot"),
+        ]);
+        setHideLockContent(hideLock);
+        setAntiScreenshot(antiShot);
+      } catch {
+        // Fallback when SecureStore is unavailable in non-native preview
+      }
+    })();
+  }, []);
+
+  function toggleHideLock(val: boolean) {
+    setHideLockContent(val);
+    void setPrivacyPref("hideLockContent", val).catch(() => {});
+  }
+
+  function toggleAntiScreenshot(val: boolean) {
+    setAntiScreenshot(val);
+    void setPrivacyPref("antiScreenshot", val).catch(() => {});
+  }
 
   return (
     <SafeAreaView style={styles.root}>
@@ -20,7 +46,7 @@ export default function ProfileScreen() {
             <Text style={styles.toggleLabel}>Hide content & intent on lock screen</Text>
             <Text style={styles.toggleHint}>Shows only "New message from Sender"</Text>
           </View>
-          <Switch value={hideLockContent} onValueChange={setHideLockContent} />
+          <Switch value={hideLockContent} onValueChange={toggleHideLock} />
         </View>
 
         <View style={styles.toggleRow}>
@@ -30,7 +56,7 @@ export default function ProfileScreen() {
               Uses Android FLAG_SECURE / iOS capture notice (no app can stop an external camera)
             </Text>
           </View>
-          <Switch value={antiScreenshot} onValueChange={setAntiScreenshot} />
+          <Switch value={antiScreenshot} onValueChange={toggleAntiScreenshot} />
         </View>
 
         <Pressable
