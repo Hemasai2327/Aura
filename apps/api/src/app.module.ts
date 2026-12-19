@@ -1,6 +1,7 @@
 import { Module } from "@nestjs/common";
 import { PrismaService } from "./prisma.service";
 import { HealthController } from "./health.controller";
+import { AuthController } from "./auth/auth.controller";
 import { MessagesController } from "./messages/messages.controller";
 import { MessagesService } from "./messages/messages.service";
 import { ChatGateway } from "./realtime/chat.gateway";
@@ -11,6 +12,7 @@ import { PrivacyController } from "./privacy/privacy.controller";
 @Module({
   controllers: [
     HealthController,
+    AuthController,
     MessagesController,
     InvitesController,
     MoodsController,

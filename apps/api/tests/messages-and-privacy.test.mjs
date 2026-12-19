@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { MessagesService } from "../dist/messages/messages.service.js";
 import { PrivacyController } from "../dist/privacy/privacy.controller.js";
+import { AuthController } from "../dist/auth/auth.controller.js";
 
 function createMockPrisma() {
   const members = [
@@ -190,6 +191,20 @@ test("PrivacyController evicts blocked pair sockets and broadcasts device.revoke
       authTagB64: "t",
       keyId: "alpha1:k",
       createdAtClient: new Date().toISOString(),
+    })
+  );
+});
+
+test("AuthController enforces 18+ age gating on registration", async () => {
+  const { prisma } = createMockPrisma();
+  const auth = new AuthController(prisma);
+  await assert.rejects(() =>
+    auth.register({
+      handle: "minor_user",
+      emailHash: "hash",
+      ageConfirmed18Plus: false,
+      platform: "android",
+      identityKey: "pubKeyB64",
     })
   );
 });
