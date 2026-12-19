@@ -117,6 +117,13 @@ export class AuraApiClient {
     return this.request("/invites", { method: "POST" });
   }
 
+  async getPeerIdentityKey(peerUserId: string): Promise<string | null> {
+    const res = await this.request<{ devices: Array<{ identityKey: string }> }>(
+      `/auth/devices/${encodeURIComponent(peerUserId)}`
+    );
+    return res.devices[0]?.identityKey ?? null;
+  }
+
   redeemInvite(token: string): Promise<{ conversationId: string; peerUserId: string }> {
     return this.request(`/invites/${encodeURIComponent(token)}/redeem`, { method: "POST" });
   }
