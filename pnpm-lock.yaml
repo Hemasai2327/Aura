@@ -59,6 +59,9 @@ importers:
 
   apps/mobile:
     dependencies:
+      '@aura/avatar-engine':
+        specifier: workspace:*
+        version: link:../../packages/avatar-engine
       '@aura/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts

@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@aura/avatar-engine": "workspace:*",
     "@aura/contracts": "workspace:*",
     "@aura/crypto": "workspace:*",
     "@aura/emotion-context": "workspace:*",

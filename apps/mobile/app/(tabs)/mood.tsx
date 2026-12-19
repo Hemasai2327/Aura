@@ -1,17 +1,40 @@
-import { useState } from "react";
-import { Pressable, SafeAreaView, StyleSheet, Text, View } from "react-native";
+import { useEffect, useRef, useState } from "react";
+import { AppState, Pressable, SafeAreaView, StyleSheet, Text, View } from "react-native";
 import type { MoodVisibility } from "@aura/contracts";
+import {
+  EphemeralExpressionSession,
+  EXPRESSION_UI_LABEL,
+  type RivePresetExpression,
+} from "@aura/avatar-engine";
 
 const MOODS = ["Feeling calm", "A little busy", "Available to chat", "Need quiet space"];
 const VISIBILITY: Array<{ key: MoodVisibility; label: string }> = [
-  { key: "only_me", label: "Only me" },
+  { key: "only_me", label: "Only me (paused)" },
   { key: "selected_contacts", label: "Selected contacts" },
   { key: "accepted_contacts", label: "Accepted contacts" },
+];
+const PRESETS: Array<{ key: RivePresetExpression; label: string }> = [
+  { key: "neutral", label: "Neutral" },
+  { key: "smile", label: "Warm smile" },
+  { key: "reassuring_nod", label: "Reassuring nod" },
+  { key: "thinking", label: "Thinking" },
+  { key: "sleepy", label: "Sleepy" },
 ];
 
 export default function MoodScreen() {
   const [mood, setMood] = useState(MOODS[0]!);
   const [visibility, setVisibility] = useState<MoodVisibility>("selected_contacts");
+  const [preset, setPreset] = useState<RivePresetExpression>("neutral");
+  const sessionRef = useRef(new EphemeralExpressionSession());
+
+  useEffect(() => {
+    const sub = AppState.addEventListener("change", (state) => {
+      if (state !== "active") {
+        sessionRef.current.killCameraOnBackground();
+      }
+    });
+    return () => sub.remove();
+  }, []);
 
   return (
     <SafeAreaView style={styles.root}>
@@ -41,6 +64,20 @@ export default function MoodScreen() {
               style={[styles.btn, visibility === v.key && styles.btnActive]}
             >
               <Text style={styles.btnText}>{v.label}</Text>
+            </Pressable>
+          ))}
+        </View>
+
+        <Text style={styles.label}>{EXPRESSION_UI_LABEL} • 1-Tap Rive 2D Presets</Text>
+        <View style={styles.grid}>
+          {PRESETS.map((p) => (
+            <Pressable
+              key={p.key}
+              accessibilityLabel={`Select avatar expression ${p.label}`}
+              onPress={() => setPreset(p.key)}
+              style={[styles.btn, preset === p.key && styles.btnActive]}
+            >
+              <Text style={styles.btnText}>{p.label}</Text>
             </Pressable>
           ))}
         </View>
