@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { CLARIFY_TEMPLATES, type IntentLabel } from "@aura/contracts";
+import type { MappedExpression } from "@aura/avatar-engine";
 import {
   detectAmbiguityLocally,
   recordLocalDismissal,
@@ -12,6 +13,7 @@ import {
   loadSuppressionState,
   saveLocalMessage,
 } from "../../src/storage/localDb";
+import { LiveExpressionMirror } from "../../src/components/LiveExpressionMirror";
 
 const DEMO_CONVERSATION_ID = "conv-ananya";
 const DEMO_CONTACT_ID = "ananya";
@@ -41,6 +43,17 @@ export default function ChatsScreen() {
   ]);
   const [clarifyCooldown, setClarifyCooldown] = useState(false);
   const [suppression, setSuppression] = useState<LocalSuppressionState>({ dismissals: {} });
+  const [cameraMirrorOn, setCameraMirrorOn] = useState(false);
+  const [manualOverride, setManualOverride] = useState(false);
+
+  const handleLiveExpression = useCallback(
+    (mapped: MappedExpression) => {
+      if (!manualOverride) {
+        setSelectedIntent(mapped.suggestedIntent);
+      }
+    },
+    [manualOverride]
+  );
 
   useEffect(() => {
     void (async () => {
@@ -81,6 +94,7 @@ export default function ChatsScreen() {
     }).catch(() => {});
     setDraft("");
     setSelectedIntent(undefined);
+    setManualOverride(false);
   }
 
   function handleDismissAssist() {
@@ -142,12 +156,21 @@ export default function ChatsScreen() {
         </View>
       ) : null}
 
+      <LiveExpressionMirror
+        enabled={cameraMirrorOn}
+        onToggle={setCameraMirrorOn}
+        onExpression={handleLiveExpression}
+      />
+
       <View style={styles.intentBar}>
         {QUICK_INTENTS.map((item) => (
           <Pressable
             key={item.label}
             accessibilityLabel={`Attach intent ${item.display}`}
-            onPress={() => setSelectedIntent(selectedIntent === item.label ? undefined : item.label)}
+            onPress={() => {
+              setManualOverride(true);
+              setSelectedIntent(selectedIntent === item.label ? undefined : item.label);
+            }}
             style={[styles.chip, selectedIntent === item.label && styles.chipActive]}
           >
             <Text style={styles.chipText}>

@@ -3,7 +3,7 @@ import type {
   EncryptedPushWakePayload,
   LockScreenNotificationDisplay,
 } from "@aura/contracts";
-import { assertZeroPlaintextPayload } from "./index.js";
+import { assertZeroPlaintextPayload } from "./guards.js";
 
 /**
  * Server-side guard before dispatching an APNs/FCM wake payload.

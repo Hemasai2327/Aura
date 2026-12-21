@@ -80,6 +80,35 @@ export interface FrameEvaluation {
   smoothedBlendshapes: Record<string, number>;
 }
 
+export interface MappedExpression {
+  preset: RivePresetExpression;
+  suggestedIntent: "agreeing" | "calm" | "busy" | "reassuring";
+  suggestedMood: "Available to chat" | "A little busy" | "Need quiet space" | "Feeling calm";
+}
+
+/**
+ * Maps smoothed MediaPipe facial movement blendshapes to an avatar preset and
+ * optional intent/mood suggestion (movement-based, never a psychological diagnosis).
+ */
+export function mapBlendshapesToExpression(
+  smoothed: Record<string, number>
+): MappedExpression {
+  const smile = ((smoothed["mouthSmileLeft"] ?? 0) + (smoothed["mouthSmileRight"] ?? 0)) / 2;
+  const browDown = ((smoothed["browDownLeft"] ?? 0) + (smoothed["browDownRight"] ?? 0)) / 2;
+  const eyeBlink = ((smoothed["eyeBlinkLeft"] ?? 0) + (smoothed["eyeBlinkRight"] ?? 0)) / 2;
+
+  if (smile > 0.32) {
+    return { preset: "smile", suggestedIntent: "agreeing", suggestedMood: "Available to chat" };
+  }
+  if (browDown > 0.32) {
+    return { preset: "thinking", suggestedIntent: "busy", suggestedMood: "A little busy" };
+  }
+  if (eyeBlink > 0.45) {
+    return { preset: "sleepy", suggestedIntent: "calm", suggestedMood: "Need quiet space" };
+  }
+  return { preset: "neutral", suggestedIntent: "calm", suggestedMood: "Feeling calm" };
+}
+
 /**
  * Ephemeral in-RAM expression processor. Never caches or uploads raw landmarks/blendshapes.
  */
