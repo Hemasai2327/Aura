@@ -1,11 +1,13 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState, Pressable, SafeAreaView, StyleSheet, Text, View } from "react-native";
 import type { MoodVisibility } from "@aura/contracts";
 import {
   EphemeralExpressionSession,
   EXPRESSION_UI_LABEL,
+  type MappedExpression,
   type RivePresetExpression,
 } from "@aura/avatar-engine";
+import { LiveExpressionMirror } from "../../src/components/LiveExpressionMirror";
 
 const MOODS = ["Feeling calm", "A little busy", "Available to chat", "Need quiet space"];
 const VISIBILITY: Array<{ key: MoodVisibility; label: string }> = [
@@ -25,7 +27,13 @@ export default function MoodScreen() {
   const [mood, setMood] = useState(MOODS[0]!);
   const [visibility, setVisibility] = useState<MoodVisibility>("selected_contacts");
   const [preset, setPreset] = useState<RivePresetExpression>("neutral");
+  const [cameraMirrorOn, setCameraMirrorOn] = useState(false);
   const sessionRef = useRef(new EphemeralExpressionSession());
+
+  const handleLiveExpression = useCallback((mapped: MappedExpression) => {
+    setPreset(mapped.preset);
+    setMood(mapped.suggestedMood);
+  }, []);
 
   useEffect(() => {
     const sub = AppState.addEventListener("change", (state) => {
@@ -68,7 +76,14 @@ export default function MoodScreen() {
           ))}
         </View>
 
-        <Text style={styles.label}>{EXPRESSION_UI_LABEL} • 1-Tap Rive 2D Presets</Text>
+        <Text style={styles.label}>{EXPRESSION_UI_LABEL} • Automatic or 1-Tap</Text>
+        <View style={{ marginHorizontal: -12, marginTop: 4 }}>
+          <LiveExpressionMirror
+            enabled={cameraMirrorOn}
+            onToggle={setCameraMirrorOn}
+            onExpression={handleLiveExpression}
+          />
+        </View>
         <View style={styles.grid}>
           {PRESETS.map((p) => (
             <Pressable
