@@ -74,3 +74,4 @@ export class AuraRealtimeClient {
     this.socket = null;
   }
 }
+

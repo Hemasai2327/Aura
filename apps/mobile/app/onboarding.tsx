@@ -1,8 +1,9 @@
 import { useState } from "react";
 import { Pressable, SafeAreaView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
+import { useRouter } from "expo-router";
 import { generateAlphaDeviceKeypair } from "@aura/crypto";
 import { AuraApiClient } from "../src/api/client";
-import { saveDeviceIdentity } from "../src/storage/securePrefs";
+import { saveDeviceIdentity, updateStoredSession } from "../src/storage/securePrefs";
 
 const API_BASE = "http://localhost:4000/v1";
 
@@ -12,6 +13,7 @@ const API_BASE = "http://localhost:4000/v1";
  * - Never asks for camera, contacts, or notifications on screen 1.
  */
 export default function OnboardingScreen() {
+  const router = useRouter();
   const [handle, setHandle] = useState("");
   const [age18Plus, setAge18Plus] = useState(false);
   const [inviteToken, setInviteToken] = useState("");
@@ -51,6 +53,10 @@ export default function OnboardingScreen() {
       const client = new AuraApiClient(registered.userId, registered.deviceId, API_BASE);
       if (inviteToken.trim()) {
         const redeemed = await client.redeemInvite(inviteToken.trim());
+        await updateStoredSession({
+          activeConversationId: redeemed.conversationId,
+          peerUserId: redeemed.peerUserId,
+        });
         setStatus(`Connected! Conversation: ${redeemed.conversationId}`);
       } else {
         const invite = await client.createInvite();
@@ -99,6 +105,10 @@ export default function OnboardingScreen() {
         </Pressable>
 
         {status ? <Text style={styles.status}>{status}</Text> : null}
+
+        <Pressable onPress={() => router.replace("/(tabs)")} style={styles.backBtn}>
+          <Text style={styles.backText}>Go to Chats</Text>
+        </Pressable>
       </View>
     </SafeAreaView>
   );
@@ -114,6 +124,8 @@ const styles = StyleSheet.create({
   switchLabel: { flex: 1, color: "#DED8F7", fontSize: 13 },
   btn: { backgroundColor: "#B9A6FF", borderRadius: 12, paddingVertical: 13, alignItems: "center" },
   btnText: { color: "#141024", fontWeight: "700", fontSize: 14 },
+  backBtn: { paddingVertical: 10, alignItems: "center" },
+  backText: { color: "#BEB7DD", fontSize: 13, fontWeight: "600" },
   status: { color: "#A6F4C5", fontSize: 13, marginTop: 4 },
 });
 

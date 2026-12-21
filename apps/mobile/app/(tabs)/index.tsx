@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { useRouter } from "expo-router";
 import { CLARIFY_TEMPLATES, type IntentLabel } from "@aura/contracts";
 import type { MappedExpression } from "@aura/avatar-engine";
 import {
@@ -13,11 +14,13 @@ import {
   loadSuppressionState,
   saveLocalMessage,
 } from "../../src/storage/localDb";
-import { getPrivateKeyB64, getStoredSession } from "../../src/storage/securePrefs";
+import { getPrivateKeyB64, getStoredSession, type StoredSession } from "../../src/storage/securePrefs";
+import { AuraApiClient } from "../../src/api/client";
 import { AuraRealtimeClient } from "../../src/api/socket";
 import { LiveExpressionMirror } from "../../src/components/LiveExpressionMirror";
 
 const WS_BASE = "http://localhost:4000";
+const API_BASE = "http://localhost:4000/v1";
 
 const DEMO_CONVERSATION_ID = "conv-ananya";
 const DEMO_CONTACT_ID = "ananya";
@@ -39,6 +42,7 @@ const QUICK_INTENTS: Array<{ label: IntentLabel; icon: string; display: string }
 ];
 
 export default function ChatsScreen() {
+  const router = useRouter();
   const [draft, setDraft] = useState("");
   const [selectedIntent, setSelectedIntent] = useState<IntentLabel | undefined>();
   const [messages, setMessages] = useState<LocalMessage[]>([
@@ -49,6 +53,7 @@ export default function ChatsScreen() {
   const [suppression, setSuppression] = useState<LocalSuppressionState>({ dismissals: {} });
   const [cameraMirrorOn, setCameraMirrorOn] = useState(false);
   const [manualOverride, setManualOverride] = useState(false);
+  const [session, setSession] = useState<StoredSession | null>(null);
   const realtimeRef = useRef(new AuraRealtimeClient());
 
   const handleLiveExpression = useCallback(
@@ -63,19 +68,23 @@ export default function ChatsScreen() {
   useEffect(() => {
     void (async () => {
       try {
-        const [storedMsgs, storedSupp, session, privKey] = await Promise.all([
-          loadConversationMessages(DEMO_CONVERSATION_ID),
-          loadSuppressionState(),
+        const [storedSess, privKey] = await Promise.all([
           getStoredSession(),
           getPrivateKeyB64(),
+        ]);
+        setSession(storedSess);
+        const activeConvId = storedSess?.activeConversationId ?? DEMO_CONVERSATION_ID;
+        const [storedMsgs, storedSupp] = await Promise.all([
+          loadConversationMessages(activeConvId),
+          loadSuppressionState(),
         ]);
         if (storedMsgs.length > 0) {
           setMessages(storedMsgs);
         }
         setSuppression(storedSupp);
 
-        if (session && privKey) {
-          realtimeRef.current.connect(WS_BASE, session.userId, DEMO_CONVERSATION_ID, privKey, {
+        if (storedSess && privKey) {
+          realtimeRef.current.connect(WS_BASE, storedSess.userId, activeConvId, privKey, {
             onMessage: ({ envelope, decrypted }) => {
               const incoming: LocalMessage = {
                 id: envelope.id,
@@ -88,7 +97,7 @@ export default function ChatsScreen() {
               );
               void saveLocalMessage({
                 ...incoming,
-                conversationId: DEMO_CONVERSATION_ID,
+                conversationId: activeConvId,
                 createdAt: Date.now(),
               }).catch(() => {});
             },
@@ -112,8 +121,10 @@ export default function ChatsScreen() {
   function handleSend() {
     const trimmed = draft.trim();
     if (!trimmed) return;
+    const msgId = `${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
+    const activeConvId = session?.activeConversationId ?? DEMO_CONVERSATION_ID;
     const msg: LocalMessage = {
-      id: String(Date.now()),
+      id: msgId,
       sender: "me",
       text: trimmed,
       intent: selectedIntent,
@@ -121,9 +132,31 @@ export default function ChatsScreen() {
     setMessages((prev) => [...prev, msg]);
     void saveLocalMessage({
       ...msg,
-      conversationId: DEMO_CONVERSATION_ID,
+      conversationId: activeConvId,
       createdAt: Date.now(),
     }).catch(() => {});
+
+    if (session?.activeConversationId && session?.peerUserId) {
+      const apiClient = new AuraApiClient(session.userId, session.deviceId, API_BASE);
+      void (async () => {
+        try {
+          const peerPub = await apiClient.getPeerIdentityKey(session.peerUserId!);
+          if (!peerPub) return;
+          await apiClient.sendEncryptedMessage(session.activeConversationId!, msgId, peerPub, {
+            schemaVersion: 1,
+            subtype: "text",
+            messageId: msgId,
+            text: trimmed,
+            intent: selectedIntent
+              ? { label: selectedIntent, source: "user_confirmed", iconKey: selectedIntent }
+              : undefined,
+          });
+        } catch {
+          // Queued in localDb outbox if offline
+        }
+      })();
+    }
+
     setDraft("");
     setSelectedIntent(undefined);
     setManualOverride(false);
@@ -151,7 +184,13 @@ export default function ChatsScreen() {
   return (
     <SafeAreaView style={styles.root}>
       <ScrollView contentContainerStyle={styles.list}>
-        <Text style={styles.meta}>Ananya • Alpha envelope encryption (not full E2EE yet)</Text>
+        <Pressable onPress={() => router.push("/onboarding")}>
+          <Text style={styles.meta}>
+            {session?.activeConversationId
+              ? `@${session.handle} • Paired Alpha E2EE`
+              : "Ananya (Demo) • Tap here to Register & Pair →"}
+          </Text>
+        </Pressable>
         {messages.map((m) => (
           <Pressable
             key={m.id}

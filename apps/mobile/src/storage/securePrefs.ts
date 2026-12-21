@@ -10,6 +10,8 @@ export interface StoredSession {
   deviceId: string;
   handle: string;
   publicKeyB64: string;
+  activeConversationId?: string;
+  peerUserId?: string;
 }
 
 export async function getStoredSession(): Promise<StoredSession | null> {
@@ -29,6 +31,12 @@ export async function saveDeviceIdentity(
     SecureStore.setItemAsync(PRIVATE_KEY_STORE, privateKeyB64),
     SecureStore.setItemAsync(SESSION_STORE, JSON.stringify(session)),
   ]);
+}
+
+export async function updateStoredSession(patch: Partial<StoredSession>): Promise<void> {
+  const current = await getStoredSession();
+  if (!current) return;
+  await SecureStore.setItemAsync(SESSION_STORE, JSON.stringify({ ...current, ...patch }));
 }
 
 export async function getPrivacyPref(key: "hideLockContent" | "antiScreenshot"): Promise<boolean> {
