@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { CLARIFY_TEMPLATES, type IntentLabel } from "@aura/contracts";
 import type { MappedExpression } from "@aura/avatar-engine";
@@ -13,7 +13,11 @@ import {
   loadSuppressionState,
   saveLocalMessage,
 } from "../../src/storage/localDb";
+import { getPrivateKeyB64, getStoredSession } from "../../src/storage/securePrefs";
+import { AuraRealtimeClient } from "../../src/api/socket";
 import { LiveExpressionMirror } from "../../src/components/LiveExpressionMirror";
+
+const WS_BASE = "http://localhost:4000";
 
 const DEMO_CONVERSATION_ID = "conv-ananya";
 const DEMO_CONTACT_ID = "ananya";
@@ -45,6 +49,7 @@ export default function ChatsScreen() {
   const [suppression, setSuppression] = useState<LocalSuppressionState>({ dismissals: {} });
   const [cameraMirrorOn, setCameraMirrorOn] = useState(false);
   const [manualOverride, setManualOverride] = useState(false);
+  const realtimeRef = useRef(new AuraRealtimeClient());
 
   const handleLiveExpression = useCallback(
     (mapped: MappedExpression) => {
@@ -58,18 +63,45 @@ export default function ChatsScreen() {
   useEffect(() => {
     void (async () => {
       try {
-        const [storedMsgs, storedSupp] = await Promise.all([
+        const [storedMsgs, storedSupp, session, privKey] = await Promise.all([
           loadConversationMessages(DEMO_CONVERSATION_ID),
           loadSuppressionState(),
+          getStoredSession(),
+          getPrivateKeyB64(),
         ]);
         if (storedMsgs.length > 0) {
           setMessages(storedMsgs);
         }
         setSuppression(storedSupp);
+
+        if (session && privKey) {
+          realtimeRef.current.connect(WS_BASE, session.userId, DEMO_CONVERSATION_ID, privKey, {
+            onMessage: ({ envelope, decrypted }) => {
+              const incoming: LocalMessage = {
+                id: envelope.id,
+                sender: "peer",
+                text: decrypted.text,
+                intent: decrypted.intent?.label,
+              };
+              setMessages((prev) =>
+                prev.some((m) => m.id === incoming.id) ? prev : [...prev, incoming]
+              );
+              void saveLocalMessage({
+                ...incoming,
+                conversationId: DEMO_CONVERSATION_ID,
+                createdAt: Date.now(),
+              }).catch(() => {});
+            },
+          });
+        }
       } catch {
         // Fallback to in-memory seed if SQLite is unavailable in web preview
       }
     })();
+
+    return () => {
+      realtimeRef.current.disconnect();
+    };
   }, []);
 
   const ambiguity = useMemo(
