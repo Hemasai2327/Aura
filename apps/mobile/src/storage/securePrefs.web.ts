@@ -14,6 +14,14 @@ export async function getStoredSession(): Promise<StoredSession | null> {
   }
 }
 
+export async function getPrivateKeyB64(): Promise<string | null> {
+  try {
+    return globalThis.localStorage?.getItem(PRIVATE_KEY_STORE) ?? null;
+  } catch {
+    return null;
+  }
+}
+
 export async function saveDeviceIdentity(
   session: StoredSession,
   privateKeyB64: string

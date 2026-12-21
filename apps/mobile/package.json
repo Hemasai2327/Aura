@@ -27,6 +27,7 @@
     "react-dom": "18.3.1",
     "react-native": "0.76.5",
     "react-native-web": "~0.19.13",
+    "socket.io-client": "^4.8.4",
     "zustand": "^5.0.0"
   },
   "devDependencies": {

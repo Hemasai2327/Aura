@@ -1,0 +1,76 @@
+import { io, type Socket } from "socket.io-client";
+import type {
+  DecryptedMessagePayload,
+  EncryptedEnvelopeDTO,
+  ServerMessageEnvelope,
+} from "@aura/contracts";
+import { AlphaEnvelopeAdapter } from "@aura/crypto";
+
+export interface RealtimeMessageEvent {
+  envelope: ServerMessageEnvelope;
+  decrypted: DecryptedMessagePayload;
+}
+
+export class AuraRealtimeClient {
+  private socket: Socket | null = null;
+  private readonly crypto = new AlphaEnvelopeAdapter();
+
+  connect(
+    wsUrl: string,
+    userId: string,
+    conversationId: string,
+    localPrivateKeyB64: string,
+    handlers: {
+      onMessage: (event: RealtimeMessageEvent) => void;
+      onDeviceRevoked?: (deviceId: string) => void;
+    }
+  ): void {
+    this.disconnect();
+    this.socket = io(wsUrl, {
+      auth: { userId },
+      transports: ["websocket"],
+    });
+
+    this.socket.on("connect", () => {
+      this.socket?.emit("conversation.join", { conversationId });
+    });
+
+    this.socket.on("message.received", (envelope: ServerMessageEnvelope) => {
+      if (envelope.senderUserId === userId) return;
+      void (async () => {
+        try {
+          const decrypted = await this.crypto.decryptMessageEnvelope(
+            {
+              conversationId: envelope.conversationId,
+              clientMsgId: envelope.clientMsgId,
+              senderDeviceId: envelope.senderDeviceId,
+              cipherVersion: envelope.cipherVersion,
+              ciphertextB64: envelope.ciphertextB64,
+              nonceB64: envelope.nonceB64,
+              authTagB64: envelope.authTagB64,
+              keyId: envelope.keyId,
+              createdAtClient: envelope.createdAt,
+            },
+            localPrivateKeyB64
+          );
+          handlers.onMessage({ envelope, decrypted });
+        } catch {
+          // Ignore envelopes encrypted for another device key
+        }
+      })();
+    });
+
+    this.socket.on("device.revoked", (evt: { userId: string; deviceId: string }) => {
+      handlers.onDeviceRevoked?.(evt.deviceId);
+    });
+  }
+
+  sendEnvelope(envelope: EncryptedEnvelopeDTO): void {
+    this.socket?.emit("message.send", envelope);
+  }
+
+  disconnect(): void {
+    this.socket?.disconnect();
+    this.socket = null;
+  }
+}

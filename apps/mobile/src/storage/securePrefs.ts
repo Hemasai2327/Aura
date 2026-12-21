@@ -17,6 +17,10 @@ export async function getStoredSession(): Promise<StoredSession | null> {
   return raw ? (JSON.parse(raw) as StoredSession) : null;
 }
 
+export async function getPrivateKeyB64(): Promise<string | null> {
+  return SecureStore.getItemAsync(PRIVATE_KEY_STORE);
+}
+
 export async function saveDeviceIdentity(
   session: StoredSession,
   privateKeyB64: string
