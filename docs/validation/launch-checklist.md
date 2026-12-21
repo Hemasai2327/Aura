@@ -18,3 +18,4 @@ Collect **30–50 adult interviews** + **100+ independent survey responses** (av
 - **Very/extremely useful:** ≥ 60%
 - **Likely to install + invite one contact:** ≥ 40%
 - **Beta test interest:** ≥ 30%
+

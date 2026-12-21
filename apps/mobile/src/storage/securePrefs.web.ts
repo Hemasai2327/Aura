@@ -34,6 +34,16 @@ export async function saveDeviceIdentity(
   }
 }
 
+export async function updateStoredSession(patch: Partial<StoredSession>): Promise<void> {
+  const current = await getStoredSession();
+  if (!current) return;
+  try {
+    globalThis.localStorage?.setItem(SESSION_STORE, JSON.stringify({ ...current, ...patch }));
+  } catch {
+    // Ignore in restricted browser contexts
+  }
+}
+
 export async function getPrivacyPref(key: "hideLockContent" | "antiScreenshot"): Promise<boolean> {
   const storeKey = key === "hideLockContent" ? HIDE_LOCK_KEY : ANTI_SCREENSHOT_KEY;
   try {
