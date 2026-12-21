@@ -4,6 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>aura. — Interactive Intent Card & Live Prototype</title>
+  <meta property="og:title" content="aura. — One message. Two meanings. Zero guesswork." />
+  <meta property="og:description" content="Try sender-confirmed tone tags, warm clarification, and local-only AI ambiguity checks without installing an app." />
+  <meta property="og:type" content="website" />
   <style>
     :root {
       --bg: #0f0b1d;
@@ -205,7 +208,10 @@
         <div id="copyStatus" class="status"></div>
         <div style="margin-top:14px; padding-top:12px; border-top:1px solid var(--border); display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; font-size:12px; color:var(--muted);">
           <span>18+ Adult Validation • Zero PII</span>
-          <a href="./delete-account.html" style="color:var(--lavender); text-decoration:none;">Account Deletion</a>
+          <span style="display:flex; gap:12px;">
+            <a id="surveyLink" href="#" onclick="openSurvey(event)" style="color:var(--mint); text-decoration:none; font-weight:600;">4-Min Survey →</a>
+            <a href="./delete-account.html" style="color:var(--lavender); text-decoration:none;">Account Deletion</a>
+          </span>
         </div>
       </div>
     </div>
@@ -357,8 +363,21 @@
       document.getElementById("moodStatus").textContent = `Current mood: ${currentMood} • Visible to ${currentVis} • Expires in 8h`;
     }
 
+    const SURVEY_URL = ""; // Paste your Google Forms respondent URL from scripts/create-aura-survey.gs
+
+    function openSurvey(e) {
+      if (!SURVEY_URL) {
+        e.preventDefault();
+        document.getElementById("copyStatus").textContent =
+          "Run scripts/create-aura-survey.gs at script.google.com and paste SURVEY_URL in index.html.";
+        return;
+      }
+      window.open(SURVEY_URL, "_blank", "noopener,noreferrer");
+    }
+
     function copyShareCard() {
-      const text = `"${lastCard.text}" — ${lastCard.intent.label} (sender-confirmed on aura.)\nReply privately: https://aura.app/i/demo`;
+      const demoUrl = window.location.href.split("#")[0];
+      const text = `"${lastCard.text}" — ${lastCard.intent.label} (sender-confirmed on aura.)\nTry the interactive demo: ${demoUrl}`;
       navigator.clipboard?.writeText(text).then(() => {
         document.getElementById("copyStatus").textContent = "Copied shareable intent card text!";
       }).catch(() => {
