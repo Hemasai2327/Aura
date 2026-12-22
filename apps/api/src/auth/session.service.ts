@@ -150,6 +150,7 @@ export class SessionService {
 
     const nextSession = await this.repository.rotateRefreshSession(
       existing.id,
+      existing.familyId,
       {
         userId: existing.userId,
         deviceId: existing.deviceId,
@@ -161,6 +162,10 @@ export class SessionService {
       },
       now
     );
+
+    if (!nextSession) {
+      throw new UnauthorizedException("Refresh token reuse detected. Session family revoked.");
+    }
 
     return {
       userId: nextSession.userId,

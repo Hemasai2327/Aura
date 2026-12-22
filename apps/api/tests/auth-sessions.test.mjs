@@ -176,11 +176,21 @@ function createInMemoryAuthPrisma() {
       updateMany: async ({ where, data }) => {
         let count = 0;
         for (const s of sessions) {
+          const matchesId = where.id === undefined || s.id === where.id;
           const matchesFamily = where.familyId === undefined || s.familyId === where.familyId;
           const matchesUser = where.userId === undefined || s.userId === where.userId;
           const matchesDevice = where.deviceId === undefined || s.deviceId === where.deviceId;
           const matchesNotRevoked = where.revokedAt === null ? s.revokedAt === null : true;
-          if (matchesFamily && matchesUser && matchesDevice && matchesNotRevoked) {
+          const matchesNotReplaced =
+            where.replacedBySessionId === null ? s.replacedBySessionId === null : true;
+          if (
+            matchesId &&
+            matchesFamily &&
+            matchesUser &&
+            matchesDevice &&
+            matchesNotRevoked &&
+            matchesNotReplaced
+          ) {
             Object.assign(s, data);
             count += 1;
           }
@@ -472,3 +482,48 @@ test("session lifecycle: hash-only storage, refresh rotation, replay revokes fam
     (err) => err instanceof UnauthorizedException
   );
 });
+
+test("concurrent refresh with the same token prevents fork and revokes entire family", async () => {
+  const prisma = createInMemoryAuthPrisma();
+  const repo = new SessionRepository(prisma);
+  const verifier = new LocalFakeIdentityVerifier({
+    env: "test",
+    issuer: "https://issuer.test",
+    audience: "aura-api",
+    secret: "test_only_hmac_secret_that_is_at_least_32_chars",
+  });
+  const sessions = new SessionService(repo, verifier);
+  const authController = new AuthController(prisma, sessions);
+
+  const sess = await authController.createSession(
+    makeValidConsentBody(verifier.mintTestAssertion({ subject: "sub-race" }), "race_user")
+  );
+  const originalFamilyId = prisma.state.sessions.find((s) => s.id === sess.sessionId).familyId;
+
+  const results = await Promise.allSettled([
+    authController.refreshSession({ refreshToken: sess.refreshToken }),
+    authController.refreshSession({ refreshToken: sess.refreshToken }),
+  ]);
+
+  const fulfilled = results.filter((r) => r.status === "fulfilled");
+  const rejected = results.filter((r) => r.status === "rejected");
+
+  assert.equal(rejected.length, 1, "Second concurrent refresh must be rejected as replay");
+  assert.ok(rejected[0].reason instanceof UnauthorizedException);
+
+  // Only one child session may have been created in this family
+  const familySessions = prisma.state.sessions.filter((s) => s.familyId === originalFamilyId);
+  assert.equal(familySessions.length, 2, "Must not fork more than one child session");
+
+  // Entire family must be revoked after replay detection
+  for (const s of familySessions) {
+    assert.ok(s.revokedAt !== null, `Session ${s.id} in family must be revoked`);
+  }
+  if (fulfilled.length === 1) {
+    await assert.rejects(
+      () => sessions.authenticate(fulfilled[0].value.accessToken),
+      (err) => err instanceof UnauthorizedException
+    );
+  }
+});
+

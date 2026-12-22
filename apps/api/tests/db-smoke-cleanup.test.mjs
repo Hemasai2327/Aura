@@ -120,10 +120,18 @@ test("fresh DB migrates and smoke fixtures are removed", async () => {
   assert.equal(prisma.state.conversations.length, 0);
 });
 
-test("runSmokeWithClient sends a valid UUID senderDeviceId", async () => {
+test("runSmokeWithClient sends valid HS256 JWT assertions, avoids colliding user.create, and uses UUID senderDeviceId", async () => {
   const prisma = createEphemeralSmokePrisma();
+  let userCreateCalls = 0;
+  prisma.user.create = async () => {
+    userCreateCalls += 1;
+    throw new Error("prisma.user.create must not be called before POST /auth/session");
+  };
+
   const convId = "11111111-1111-4111-8111-111111111111";
   const sentEnvelopes = [];
+  const authAssertions = [];
+  let sessionCount = 0;
 
   const mockFetch = async (url, init = {}) => {
     const method = init.method ?? "GET";
@@ -131,15 +139,18 @@ test("runSmokeWithClient sends a valid UUID senderDeviceId", async () => {
       return { ok: true, status: 200, json: async () => ({ status: "ok" }) };
     }
     if (url.endsWith("/auth/session") && method === "POST") {
+      const body = JSON.parse(init.body);
+      authAssertions.push(body.identityAssertion);
+      sessionCount += 1;
       return {
         ok: true,
         status: 201,
         json: async () => ({
-          userId: "user-1",
+          userId: `smoke-session-user-${sessionCount}`,
           deviceId: "11111111-1111-4111-8111-111111111111",
-          sessionId: "sess-1",
-          accessToken: "smoke_access_token_at_least_32_characters_long",
-          refreshToken: "smoke_refresh_token_at_least_32_characters_long",
+          sessionId: `sess-${sessionCount}`,
+          accessToken: `smoke_access_token_${sessionCount}_at_least_32_characters`,
+          refreshToken: `smoke_refresh_token_${sessionCount}_at_least_32_characters`,
         }),
       };
     }
@@ -154,7 +165,7 @@ test("runSmokeWithClient sends a valid UUID senderDeviceId", async () => {
       return {
         ok: true,
         status: 201,
-        json: async () => ({ conversationId: convId, peerUserId: "user-1" }),
+        json: async () => ({ conversationId: convId, peerUserId: "smoke-session-user-1" }),
       };
     }
     if (url.endsWith("/messages") && method === "POST") {
@@ -191,6 +202,17 @@ test("runSmokeWithClient sends a valid UUID senderDeviceId", async () => {
     apiBase: "http://127.0.0.1:4000/v1",
     skipSocket: true,
   });
+
+  assert.equal(userCreateCalls, 0, "Smoke runner must not pre-create colliding handles");
+  assert.equal(authAssertions.length, 2);
+  for (const assertion of authAssertions) {
+    const parts = assertion.split(".");
+    assert.equal(parts.length, 3, "identityAssertion must be a 3-segment JWT");
+    const header = JSON.parse(Buffer.from(parts[0], "base64url").toString("utf8"));
+    const payload = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"));
+    assert.equal(header.alg, "HS256");
+    assert.ok(payload.iss && payload.aud && payload.sub && payload.iat && payload.exp);
+  }
 
   assert.equal(sentEnvelopes.length, 1);
   const parsed = parseEnvelope(sentEnvelopes[0]);

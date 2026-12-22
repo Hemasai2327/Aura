@@ -83,17 +83,30 @@ export class SessionRepository {
 
   async rotateRefreshSession(
     oldSessionId: string,
+    familyId: string,
     newSession: CreateSessionRecordInput,
     revokedAt: Date
-  ): Promise<SessionWithRelations> {
+  ): Promise<SessionWithRelations | null> {
     return this.prisma.$transaction(async (tx) => {
+      const claim = await tx.deviceSession.updateMany({
+        where: {
+          id: oldSessionId,
+          revokedAt: null,
+          replacedBySessionId: null,
+        },
+        data: { revokedAt },
+      });
+      if (claim.count !== 1) {
+        await tx.deviceSession.updateMany({
+          where: { familyId, revokedAt: null },
+          data: { revokedAt },
+        });
+        return null;
+      }
       const created = await tx.deviceSession.create({ data: newSession });
       await tx.deviceSession.update({
         where: { id: oldSessionId },
-        data: {
-          revokedAt,
-          replacedBySessionId: created.id,
-        },
+        data: { replacedBySessionId: created.id },
       });
       return created as SessionWithRelations;
     });

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import { io } from "socket.io-client";
 import {
   AlphaEnvelopeAdapter,
@@ -111,6 +111,34 @@ async function verifySocketDelivery(wsUrl, userId, conversationId) {
   });
 }
 
+function mintSmokeAssertion(subject, env = process.env) {
+  const issuer = env.AURA_OIDC_ISSUER?.trim() || "https://local.aura.test";
+  const audience = env.AURA_OIDC_AUDIENCE?.trim() || "aura-api";
+  const secret =
+    env.AURA_FAKE_IDENTITY_SECRET?.trim() ||
+    env.JWT_ACCESS_SECRET?.trim() ||
+    "local_test_only_identity_verifier_secret_32ch";
+  const nowSec = Math.floor(Date.now() / 1000);
+  const header = Buffer.from(
+    JSON.stringify({ alg: "HS256", typ: "JWT", kid: "local-test" }),
+    "utf8"
+  ).toString("base64url");
+  const payload = Buffer.from(
+    JSON.stringify({
+      iss: issuer,
+      aud: audience,
+      sub: subject,
+      iat: nowSec - 1,
+      exp: nowSec + 300,
+    }),
+    "utf8"
+  ).toString("base64url");
+  const sig = createHmac("sha256", secret)
+    .update(`${header}.${payload}`)
+    .digest("base64url");
+  return `${header}.${payload}.${sig}`;
+}
+
 export async function runSmokeWithClient({
   prisma,
   fetchImpl = fetch,
@@ -122,24 +150,6 @@ export async function runSmokeWithClient({
   const createdConversationIds = [];
 
   try {
-    const smokeA = await prisma.user.create({
-      data: {
-        handle: `smoke_a_${suffix}`,
-        emailHash: `smoke_hash_a_${suffix}`,
-        ageConfirmed18Plus: true,
-      },
-    });
-    createdUserIds.push(smokeA.id);
-
-    const smokeB = await prisma.user.create({
-      data: {
-        handle: `smoke_b_${suffix}`,
-        emailHash: `smoke_hash_b_${suffix}`,
-        ageConfirmed18Plus: true,
-      },
-    });
-    createdUserIds.push(smokeB.id);
-
     const health = await apiRequest(fetchImpl, apiBase, "/health", null, 200);
     assert.equal(health.status, "ok");
 
@@ -147,7 +157,7 @@ export async function runSmokeWithClient({
     const smokeSessionA = await apiRequest(fetchImpl, apiBase, "/auth/session", null, 201, {
       method: "POST",
       body: JSON.stringify({
-        identityAssertion: `smoke-assertion-a-${suffix}`,
+        identityAssertion: mintSmokeAssertion(`smoke-sub-a-${suffix}`),
         handle: `smoke_a_${suffix}`,
         platform: "android",
         identityKey: peerKeys.publicKeyB64,
@@ -158,10 +168,12 @@ export async function runSmokeWithClient({
         privacyVersion: "v1.0",
       }),
     });
+    if (smokeSessionA.userId) createdUserIds.push(smokeSessionA.userId);
+
     const smokeSessionB = await apiRequest(fetchImpl, apiBase, "/auth/session", null, 201, {
       method: "POST",
       body: JSON.stringify({
-        identityAssertion: `smoke-assertion-b-${suffix}`,
+        identityAssertion: mintSmokeAssertion(`smoke-sub-b-${suffix}`),
         handle: `smoke_b_${suffix}`,
         platform: "android",
         identityKey: peerKeys.publicKeyB64,
@@ -172,6 +184,7 @@ export async function runSmokeWithClient({
         privacyVersion: "v1.0",
       }),
     });
+    if (smokeSessionB.userId) createdUserIds.push(smokeSessionB.userId);
 
     // 1. Invite flow
     const { inviteUrl } = await apiRequest(
@@ -196,7 +209,7 @@ export async function runSmokeWithClient({
     // 2. Socket join verification (if enabled)
     if (!skipSocket) {
       const wsUrl = apiBase.replace(/\/v1\/?$/, "");
-      await verifySocketDelivery(wsUrl, smokeA.id, conversationId);
+      await verifySocketDelivery(wsUrl, smokeSessionA.userId, conversationId);
     }
 
     // 3. Client-side envelope encrypt + idempotent send

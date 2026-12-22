@@ -321,7 +321,10 @@ export class IdentityService implements IdentityVerifier {
         env: auraEnv,
         issuer: process.env.AURA_OIDC_ISSUER?.trim() || "https://local.aura.test",
         audience: process.env.AURA_OIDC_AUDIENCE?.trim() || "aura-api",
-        secret: process.env.JWT_ACCESS_SECRET?.trim() || undefined,
+        secret:
+          process.env.AURA_FAKE_IDENTITY_SECRET?.trim() ||
+          process.env.JWT_ACCESS_SECRET?.trim() ||
+          undefined,
       });
       return;
     }
