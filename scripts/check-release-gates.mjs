@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync, statSync } from "node:fs";
-import { extname, join, resolve } from "node:path";
+import { execFileSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { basename, extname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { assertProductionReleaseGate } from "../apps/api/dist/config/release-gate.js";
 
 const ROOT = resolve(import.meta.dirname, "..");
@@ -25,6 +27,27 @@ function walkFiles(dir, out = []) {
     }
   }
   return out;
+}
+
+function listTrackedFiles(rootDir = ROOT) {
+  try {
+    const out = execFileSync("git", ["ls-files", "-z"], {
+      cwd: rootDir,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    return out.split("\0").filter(Boolean);
+  } catch {
+    return null;
+  }
+}
+
+export function findCommittedEnvFiles(relativePaths) {
+  return relativePaths.filter((relPath) => {
+    const name = basename(relPath);
+    if (name === ".env.example") return false;
+    return name === ".env" || name.startsWith(".env.");
+  });
 }
 
 function checkWebDemoOffline() {
@@ -81,7 +104,7 @@ function checkReleaseGateBehavior() {
   );
 }
 
-function checkSecretsHygiene() {
+export function checkSecretsHygiene(rootDir = ROOT) {
   const secretPatterns = [
     /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/,
     /\bAKIA[0-9A-Z]{16}\b/,
@@ -89,11 +112,20 @@ function checkSecretsHygiene() {
     /\bsk_live_[A-Za-z0-9]{16,}\b/,
   ];
   const textExtensions = new Set([".ts", ".tsx", ".js", ".mjs", ".json", ".yml", ".yaml", ".md", ".html", ".env"]);
-  const files = walkFiles(ROOT);
-  for (const file of files) {
-    if (file.endsWith("/.env") || file.endsWith("\\.env")) {
-      throw new Error(`Committed .env file detected: ${file}`);
+
+  const tracked = listTrackedFiles(rootDir);
+  if (tracked !== null) {
+    const committedEnv = findCommittedEnvFiles(tracked);
+    if (committedEnv.length > 0) {
+      throw new Error(`Committed .env file detected: ${committedEnv.join(", ")}`);
     }
+  }
+
+  const filesToScan = tracked !== null
+    ? tracked.map((rel) => resolve(rootDir, rel)).filter((abs) => existsSync(abs))
+    : walkFiles(rootDir);
+
+  for (const file of filesToScan) {
     if (!textExtensions.has(extname(file))) continue;
     const content = readFileSync(file, "utf8");
     for (const pattern of secretPatterns) {
@@ -106,8 +138,14 @@ function checkSecretsHygiene() {
   }
 }
 
-checkWebDemoOffline();
-checkMobileDemoGuard();
-checkReleaseGateBehavior();
-checkSecretsHygiene();
-console.log("Security & release-gate checks passed.");
+export function runAllSecurityChecks() {
+  checkWebDemoOffline();
+  checkMobileDemoGuard();
+  checkReleaseGateBehavior();
+  checkSecretsHygiene();
+  console.log("Security & release-gate checks passed.");
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  runAllSecurityChecks();
+}

@@ -26,8 +26,10 @@ function isStrongSecret(value: string | undefined): boolean {
  */
 export function assertProductionReleaseGate(env: ReleaseGateEnv = process.env): void {
   const isDemo = env.AURA_DEMO_MODE === "true" || env.EXPO_PUBLIC_DEMO_MODE === "true";
-  const liveApiUrl = env.AURA_API_URL?.trim() || env.EXPO_PUBLIC_API_URL?.trim();
-  if (isDemo && liveApiUrl && liveApiUrl !== "offline://demo") {
+  const candidateUrls = [env.AURA_API_URL?.trim(), env.EXPO_PUBLIC_API_URL?.trim()].filter(
+    (url): url is string => Boolean(url)
+  );
+  if (isDemo && candidateUrls.some((url) => url !== "offline://demo")) {
     throw new Error(
       "Release gate failure: demo builds must never connect to a live API."
     );

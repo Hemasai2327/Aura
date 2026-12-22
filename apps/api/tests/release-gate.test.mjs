@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { assertProductionReleaseGate } from "../dist/config/release-gate.js";
+import { findCommittedEnvFiles } from "../../../scripts/check-release-gates.mjs";
 
 test("release-gate rejects alpha production config", () => {
   const baseProdEnv = {
@@ -77,6 +78,18 @@ test("release-gate rejects alpha production config", () => {
     /demo/i
   );
 
+  // Demo build must check both AURA_API_URL and EXPO_PUBLIC_API_URL independently
+  assert.throws(
+    () =>
+      assertProductionReleaseGate({
+        ...baseProdEnv,
+        AURA_DEMO_MODE: "true",
+        AURA_API_URL: "offline://demo",
+        EXPO_PUBLIC_API_URL: "https://api.aura.example/v1",
+      }),
+    /demo/i
+  );
+
   // Development mode allows alpha config
   assert.doesNotThrow(() =>
     assertProductionReleaseGate({
@@ -84,5 +97,16 @@ test("release-gate rejects alpha production config", () => {
       AURA_ALPHA_CRYPTO_MODE: "envelope-v1",
       AURA_ALLOW_DEV_AUTH: "true",
     })
+  );
+});
+
+test("security:check allows gitignored .env while flagging tracked .env", () => {
+  assert.deepEqual(
+    findCommittedEnvFiles([".env.example", "apps/api/.env.example", "package.json"]),
+    []
+  );
+  assert.deepEqual(
+    findCommittedEnvFiles([".env.example", ".env", "apps/api/.env"]),
+    [".env", "apps/api/.env"]
   );
 });
