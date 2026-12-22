@@ -168,10 +168,11 @@ export async function runSmokeWithClient({
     const peerKeys = await generateAlphaDeviceKeypair();
     const adapter = new AlphaEnvelopeAdapter();
     const clientMsgId = randomUUID();
+    const senderDeviceId = randomUUID();
     const envelope = await adapter.encryptMessageEnvelope(
       conversationId,
       clientMsgId,
-      `smoke-dev-${suffix}`,
+      senderDeviceId,
       peerKeys.publicKeyB64,
       {
         schemaVersion: 1,

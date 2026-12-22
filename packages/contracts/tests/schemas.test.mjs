@@ -109,3 +109,9 @@ test("parseReportAbuseDTO rejects unexpected nested plaintext field", () => {
     (err) => err instanceof SchemaValidationError && err.statusCode === 400
   );
 });
+
+test("parseEnvelope accepts AlphaEnvelopeAdapter base64 keyId (+, /, =)", () => {
+  const alphaKeyId = "alpha1:AbCd+/1234567890AbCdEfGhIjKlMnOpQrStUvWxYz0=";
+  const parsed = parseEnvelope({ ...validEnvelope(), keyId: alphaKeyId });
+  assert.equal(parsed.keyId, alphaKeyId);
+});

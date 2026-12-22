@@ -36,7 +36,7 @@ const BASE64_REGEX = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{
 const HANDLE_REGEX = /^[a-zA-Z0-9_.-]{2,64}$/;
 const EMAIL_HASH_REGEX = /^[a-zA-Z0-9_+/=-]{16,256}$/;
 const TERMS_VERSION_REGEX = /^v\d+(?:\.\d+){0,2}$/;
-const KEY_ID_REGEX = /^[a-zA-Z0-9_.:-]{1,128}$/;
+const KEY_ID_REGEX = /^[a-zA-Z0-9_.:+/=-]{1,128}$/;
 const INVITE_TOKEN_REGEX = /^[A-Za-z0-9_-]{16,128}$/;
 const ISO_DATETIME_REGEX = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
 

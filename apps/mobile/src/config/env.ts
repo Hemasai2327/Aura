@@ -13,7 +13,26 @@ const VALID_CLIENT_ENVS = new Set<ClientEnv>([
   "production",
 ]);
 
-const LOCAL_HOSTNAMES = new Set(["localhost", "127.0.0.1", "0.0.0.0", "::1"]);
+const LOCAL_HOSTNAMES = new Set([
+  "localhost",
+  "localhost.",
+  "127.0.0.1",
+  "0.0.0.0",
+  "::1",
+  "[::1]",
+  "::",
+  "[::]",
+]);
+
+function isLocalHostname(hostname: string): boolean {
+  const normalized = hostname.trim().toLowerCase();
+  return (
+    LOCAL_HOSTNAMES.has(normalized) ||
+    normalized.endsWith(".localhost") ||
+    normalized.endsWith(".localhost.") ||
+    /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(normalized)
+  );
+}
 
 function readDefaultEnv(): Record<string, string | undefined> {
   return {
@@ -44,7 +63,7 @@ function validateUrl(
     );
   }
 
-  if (!opts.allowLocalhost && LOCAL_HOSTNAMES.has(parsed.hostname.toLowerCase())) {
+  if (!opts.allowLocalhost && isLocalHostname(parsed.hostname)) {
     throw new Error(`Localhost is not allowed for ${name} outside development.`);
   }
 
@@ -72,7 +91,14 @@ export function getClientConfig(
     };
   }
 
-  const envName = (rawEnv.EXPO_PUBLIC_APP_ENV ?? rawEnv.NODE_ENV ?? "development").trim();
+  const appEnv = rawEnv.EXPO_PUBLIC_APP_ENV?.trim();
+  const nodeEnv = rawEnv.NODE_ENV?.trim();
+  if (nodeEnv === "production" && appEnv && appEnv !== "production") {
+    throw new Error(
+      `Conflicting client environment: NODE_ENV="production" cannot be downgraded by EXPO_PUBLIC_APP_ENV="${appEnv}".`
+    );
+  }
+  const envName = appEnv || nodeEnv || "development";
   if (!VALID_CLIENT_ENVS.has(envName as ClientEnv)) {
     throw new Error(`Invalid client environment "${envName}".`);
   }

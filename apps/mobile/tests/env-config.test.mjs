@@ -72,3 +72,39 @@ test("getClientConfig returns offline demo endpoints when EXPO_PUBLIC_DEMO_MODE=
     demo: true,
   });
 });
+
+test("getClientConfig rejects conflicting NODE_ENV=production and EXPO_PUBLIC_APP_ENV=development", () => {
+  assert.throws(
+    () =>
+      getClientConfig({
+        NODE_ENV: "production",
+        EXPO_PUBLIC_APP_ENV: "development",
+        EXPO_PUBLIC_DEMO_MODE: "false",
+      }),
+    /conflict|production|EXPO_PUBLIC_APP_ENV/i
+  );
+});
+
+test("getClientConfig rejects IPv6 loopback [::1] in production", () => {
+  assert.throws(
+    () =>
+      getClientConfig({
+        NODE_ENV: "production",
+        EXPO_PUBLIC_API_URL: "https://[::1]:4000/v1",
+        EXPO_PUBLIC_SOCKET_URL: "wss://api.aura.example",
+        EXPO_PUBLIC_DEMO_MODE: "false",
+      }),
+    /localhost/i
+  );
+
+  assert.throws(
+    () =>
+      getClientConfig({
+        NODE_ENV: "production",
+        EXPO_PUBLIC_API_URL: "https://api.aura.example/v1",
+        EXPO_PUBLIC_SOCKET_URL: "wss://[::1]:4000",
+        EXPO_PUBLIC_DEMO_MODE: "false",
+      }),
+    /localhost/i
+  );
+});

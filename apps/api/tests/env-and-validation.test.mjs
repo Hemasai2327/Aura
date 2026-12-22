@@ -124,6 +124,7 @@ test("SanitizedExceptionFilter maps Express body-parser 413 and 400 errors witho
   const makeHost = () => {
     const captured = { status: 0, body: null };
     const host = {
+      getType: () => "http",
       switchToHttp: () => ({
         getResponse: () => ({
           status: (code) => {
@@ -193,4 +194,48 @@ test("isSocketOriginAllowed respects AURA_ENV=staging and CORS_ORIGIN", () => {
     }),
     false
   );
+});
+
+test("parseServerEnv rejects conflicting NODE_ENV=production and AURA_ENV=development", () => {
+  assert.throws(
+    () =>
+      parseServerEnv({
+        ...VALID_PROD_ENV,
+        NODE_ENV: "production",
+        AURA_ENV: "development",
+      }),
+    /conflict|production|AURA_ENV/i
+  );
+});
+
+test("parseServerEnv rejects IPv6 loopback [::1] and other local hostnames in production", () => {
+  for (const badApiUrl of [
+    "https://[::1]:4000/v1",
+    "https://[::]:4000/v1",
+    "https://127.0.0.2:4000/v1",
+    "https://0.0.0.0:4000/v1",
+    "https://localhost.:4000/v1",
+  ]) {
+    assert.throws(
+      () => parseServerEnv({ ...VALID_PROD_ENV, AURA_API_URL: badApiUrl }),
+      /localhost/i
+    );
+  }
+
+  assert.throws(
+    () => parseServerEnv({ ...VALID_PROD_ENV, CORS_ORIGIN: "https://[::1]:8081" }),
+    /localhost/i
+  );
+});
+
+test("SanitizedExceptionFilter rethrows non-HTTP (ws) exceptions without calling switchToHttp", () => {
+  const filter = new SanitizedExceptionFilter();
+  const wsErr = new Error("ws boom");
+  const wsHost = {
+    getType: () => "ws",
+    switchToHttp: () => {
+      throw new Error("switchToHttp must not be called for ws host");
+    },
+  };
+  assert.throws(() => filter.catch(wsErr, wsHost), (err) => err === wsErr);
 });

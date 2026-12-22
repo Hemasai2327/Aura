@@ -27,3 +27,8 @@ test("web-demo remains strictly offline with no live API requests", () => {
     assert.equal(/\blocalhost:4000\b/.test(html), false);
   }
 });
+
+test("mobile package.json test script passes --experimental-strip-types for Node 22.14 compatibility", () => {
+  const pkg = JSON.parse(readFileSync(resolve(MOBILE_ROOT, "package.json"), "utf8"));
+  assert.match(pkg.scripts?.test ?? "", /--experimental-strip-types/);
+});

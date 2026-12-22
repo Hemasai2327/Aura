@@ -51,6 +51,10 @@ export class SchemaValidationPipe<T> implements PipeTransform<unknown, T> {
 @Catch()
 export class SanitizedExceptionFilter implements ExceptionFilter {
   catch(exception: unknown, host: ArgumentsHost): void {
+    if (typeof host.getType === "function" && host.getType() !== "http") {
+      throw exception;
+    }
+
     const ctx = host.switchToHttp();
     const response = ctx.getResponse<HttpResponseLike>();
 

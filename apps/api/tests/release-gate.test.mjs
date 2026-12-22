@@ -110,3 +110,45 @@ test("security:check allows gitignored .env while flagging tracked .env", () => 
     [".env", "apps/api/.env"]
   );
 });
+
+test("release-gate enforces production checks for trimmed NODE_ENV or AURA_ENV=production and demo socket URLs", () => {
+  assert.throws(
+    () =>
+      assertProductionReleaseGate({
+        NODE_ENV: " production ",
+        AURA_CRYPTO_MODE: "alpha-envelope-v1",
+      }),
+    /alpha crypto|audited crypto/i
+  );
+
+  assert.throws(
+    () =>
+      assertProductionReleaseGate({
+        NODE_ENV: "development",
+        AURA_ENV: "production",
+        AURA_CRYPTO_MODE: "alpha-envelope-v1",
+      }),
+    /alpha crypto|audited crypto/i
+  );
+
+  assert.throws(
+    () =>
+      assertProductionReleaseGate({
+        NODE_ENV: "development",
+        AURA_DEMO_MODE: "true",
+        AURA_API_URL: "offline://demo",
+        AURA_SOCKET_URL: "wss://api.aura.example",
+      }),
+    /demo/i
+  );
+
+  assert.throws(
+    () =>
+      assertProductionReleaseGate({
+        NODE_ENV: "development",
+        AURA_DEMO_MODE: "true",
+        EXPO_PUBLIC_SOCKET_URL: "wss://api.aura.example",
+      }),
+    /demo/i
+  );
+});

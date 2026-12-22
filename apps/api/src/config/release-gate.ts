@@ -3,6 +3,7 @@ const PRODUCTION_CRYPTO_MODES = new Set(["libsignal-v1", "openmls-v1"]);
 
 export interface ReleaseGateEnv {
   NODE_ENV?: string;
+  AURA_ENV?: string;
   AURA_CRYPTO_MODE?: string;
   AURA_ALPHA_CRYPTO_MODE?: string;
   AURA_AUTH_MODE?: string;
@@ -10,7 +11,9 @@ export interface ReleaseGateEnv {
   AURA_DEMO_MODE?: string;
   EXPO_PUBLIC_DEMO_MODE?: string;
   AURA_API_URL?: string;
+  AURA_SOCKET_URL?: string;
   EXPO_PUBLIC_API_URL?: string;
+  EXPO_PUBLIC_SOCKET_URL?: string;
   JWT_ACCESS_SECRET?: string;
   JWT_REFRESH_SECRET?: string;
   [key: string]: string | undefined;
@@ -26,16 +29,21 @@ function isStrongSecret(value: string | undefined): boolean {
  */
 export function assertProductionReleaseGate(env: ReleaseGateEnv = process.env): void {
   const isDemo = env.AURA_DEMO_MODE === "true" || env.EXPO_PUBLIC_DEMO_MODE === "true";
-  const candidateUrls = [env.AURA_API_URL?.trim(), env.EXPO_PUBLIC_API_URL?.trim()].filter(
-    (url): url is string => Boolean(url)
-  );
+  const candidateUrls = [
+    env.AURA_API_URL?.trim(),
+    env.AURA_SOCKET_URL?.trim(),
+    env.EXPO_PUBLIC_API_URL?.trim(),
+    env.EXPO_PUBLIC_SOCKET_URL?.trim(),
+  ].filter((url): url is string => Boolean(url));
   if (isDemo && candidateUrls.some((url) => url !== "offline://demo")) {
     throw new Error(
       "Release gate failure: demo builds must never connect to a live API."
     );
   }
 
-  if (env.NODE_ENV !== "production") {
+  const nodeEnv = env.NODE_ENV?.trim();
+  const auraEnv = env.AURA_ENV?.trim();
+  if (nodeEnv !== "production" && auraEnv !== "production") {
     return;
   }
 

@@ -136,6 +136,14 @@ export class AuraApiClient {
       identityKey: string;
     }
   ): Promise<{ userId: string; deviceId: string; handle: string; identityKey: string }> {
+    if (process.env.EXPO_PUBLIC_DEMO_MODE === "true") {
+      throw new Error("Demo builds must never connect to a live API.");
+    }
+    const config = getClientConfig();
+    if (config.demo || baseUrl.trim() === "offline://demo") {
+      throw new Error("Demo builds must never connect to a live API.");
+    }
+
     const res = await fetch(`${baseUrl}/auth/register`, {
       method: "POST",
       headers: { "content-type": "application/json" },

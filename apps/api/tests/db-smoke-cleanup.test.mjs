@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { test } from "node:test";
+import { parseEnvelope } from "@aura/contracts";
 import { cleanupSmokeFixtures, runSmokeWithClient } from "../../../scripts/e2e-smoke-runner.mjs";
 
 function createEphemeralSmokePrisma() {
@@ -117,4 +118,71 @@ test("fresh DB migrates and smoke fixtures are removed", async () => {
   });
   assert.equal(prisma.state.users.length, 0);
   assert.equal(prisma.state.conversations.length, 0);
+});
+
+test("runSmokeWithClient sends a valid UUID senderDeviceId", async () => {
+  const prisma = createEphemeralSmokePrisma();
+  const convId = "11111111-1111-4111-8111-111111111111";
+  const sentEnvelopes = [];
+
+  const mockFetch = async (url, init = {}) => {
+    const method = init.method ?? "GET";
+    if (url.endsWith("/health")) {
+      return { ok: true, status: 200, json: async () => ({ status: "ok" }) };
+    }
+    if (url.endsWith("/invites") && method === "POST") {
+      return {
+        ok: true,
+        status: 201,
+        json: async () => ({ inviteUrl: "https://aura.example/invite/tok1234567890123456" }),
+      };
+    }
+    if (url.includes("/redeem") && method === "POST") {
+      return {
+        ok: true,
+        status: 201,
+        json: async () => ({ conversationId: convId, peerUserId: "user-1" }),
+      };
+    }
+    if (url.endsWith("/messages") && method === "POST") {
+      const body = JSON.parse(init.body);
+      if (!sentEnvelopes.some((e) => e.clientMsgId === body.clientMsgId)) {
+        sentEnvelopes.push(body);
+      }
+      return {
+        ok: true,
+        status: 201,
+        json: async () => ({ id: "msg-1", serverSeq: 1 }),
+      };
+    }
+    if (url.includes("/messages/sync")) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => sentEnvelopes,
+      };
+    }
+    if (url.endsWith("/account") && method === "DELETE") {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ status: "deleted" }),
+      };
+    }
+    throw new Error(`Unexpected fetch: ${method} ${url}`);
+  };
+
+  await runSmokeWithClient({
+    prisma,
+    fetchImpl: mockFetch,
+    apiBase: "http://127.0.0.1:4000/v1",
+    skipSocket: true,
+  });
+
+  assert.equal(sentEnvelopes.length, 1);
+  const parsed = parseEnvelope(sentEnvelopes[0]);
+  assert.match(
+    parsed.senderDeviceId,
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+  );
 });

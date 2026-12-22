@@ -31,11 +31,37 @@ const VALID_ENVS = new Set<DeploymentEnvironment>([
 ]);
 
 const VALID_LOG_LEVELS = new Set(["debug", "info", "warn", "error"]);
-const LOCAL_HOSTNAMES = new Set(["localhost", "127.0.0.1", "0.0.0.0", "::1"]);
+const LOCAL_HOSTNAMES = new Set([
+  "localhost",
+  "localhost.",
+  "127.0.0.1",
+  "0.0.0.0",
+  "::1",
+  "[::1]",
+  "::",
+  "[::]",
+]);
+
+function isLocalHostname(hostname: string): boolean {
+  const normalized = hostname.trim().toLowerCase();
+  return (
+    LOCAL_HOSTNAMES.has(normalized) ||
+    normalized.endsWith(".localhost") ||
+    normalized.endsWith(".localhost.") ||
+    /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(normalized)
+  );
+}
 const PLACEHOLDER_SECRET = "replace_with_32_plus_char_random_secret";
 
 function parseDeploymentEnv(raw: NodeJS.ProcessEnv): DeploymentEnvironment {
-  const candidate = (raw.AURA_ENV ?? raw.NODE_ENV ?? "development").trim();
+  const auraEnv = raw.AURA_ENV?.trim();
+  const nodeEnv = raw.NODE_ENV?.trim();
+  if (nodeEnv === "production" && auraEnv && auraEnv !== "production") {
+    throw new Error(
+      `Conflicting environment configuration: NODE_ENV="production" cannot be downgraded by AURA_ENV="${auraEnv}".`
+    );
+  }
+  const candidate = auraEnv || nodeEnv || "development";
   if (!VALID_ENVS.has(candidate as DeploymentEnvironment)) {
     throw new Error(
       `Invalid environment "${candidate}". Expected development, test, staging, or production.`
@@ -84,7 +110,7 @@ function parseUrlField(
     );
   }
 
-  if (!opts.allowLocalhost && LOCAL_HOSTNAMES.has(parsed.hostname.toLowerCase())) {
+  if (!opts.allowLocalhost && isLocalHostname(parsed.hostname)) {
     throw new Error(`Localhost is not allowed for ${name} outside development.`);
   }
 
@@ -127,7 +153,7 @@ function parseCorsOrigins(
     if (env === "production" && parsed.protocol !== "https:") {
       throw new Error("CORS_ORIGIN entries must use https:// in production.");
     }
-    if (!isDevLike && LOCAL_HOSTNAMES.has(parsed.hostname.toLowerCase())) {
+    if (!isDevLike && isLocalHostname(parsed.hostname)) {
       throw new Error("Localhost is not allowed in CORS_ORIGIN outside development.");
     }
   }
