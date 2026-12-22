@@ -1,10 +1,12 @@
 import {
   Injectable,
+  Optional,
   UnauthorizedException,
   type CanActivate,
   type ExecutionContext,
 } from "@nestjs/common";
 import { Reflector } from "@nestjs/core";
+import { DeviceService } from "./device.service";
 import { IS_PUBLIC_KEY, type AuthenticatedRequest } from "./principal";
 import { SessionService } from "./session.service";
 
@@ -20,7 +22,8 @@ export function extractBearerToken(authorizationHeader: string | string[] | unde
 export class AuthGuard implements CanActivate {
   constructor(
     private readonly reflector: Reflector,
-    private readonly sessions: SessionService
+    private readonly sessions: SessionService,
+    @Optional() private readonly devices?: DeviceService
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -38,7 +41,11 @@ export class AuthGuard implements CanActivate {
       throw new UnauthorizedException("Bearer access token required.");
     }
 
-    request.principal = await this.sessions.authenticate(token);
+    const principal = await this.sessions.authenticate(token);
+    if (this.devices) {
+      await this.devices.assertActiveDevice(principal);
+    }
+    request.principal = principal;
     return true;
   }
 }

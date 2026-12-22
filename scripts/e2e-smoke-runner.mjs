@@ -79,10 +79,10 @@ export async function cleanupSmokeFixtures(prisma, { userIds = [], conversationI
   }
 }
 
-async function verifySocketDelivery(wsUrl, userId, conversationId) {
+async function verifySocketDelivery(wsUrl, accessToken, conversationId) {
   return new Promise((resolve, reject) => {
     const socket = io(wsUrl, {
-      auth: { userId },
+      auth: { accessToken },
       transports: ["websocket"],
       timeout: 5000,
     });
@@ -209,13 +209,13 @@ export async function runSmokeWithClient({
     // 2. Socket join verification (if enabled)
     if (!skipSocket) {
       const wsUrl = apiBase.replace(/\/v1\/?$/, "");
-      await verifySocketDelivery(wsUrl, smokeSessionA.userId, conversationId);
+      await verifySocketDelivery(wsUrl, smokeSessionA.accessToken, conversationId);
     }
 
     // 3. Client-side envelope encrypt + idempotent send
     const adapter = new AlphaEnvelopeAdapter();
     const clientMsgId = randomUUID();
-    const senderDeviceId = randomUUID();
+    const senderDeviceId = smokeSessionB.deviceId ?? randomUUID();
     const envelope = await adapter.encryptMessageEnvelope(
       conversationId,
       clientMsgId,

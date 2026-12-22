@@ -1,5 +1,14 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post, Query } from "@nestjs/common";
-import { MessagesService } from "./messages.service";
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Optional,
+  Param,
+  Patch,
+  Post,
+  Query,
+} from "@nestjs/common";
 import {
   parseEditEnvelope,
   parseEnvelope,
@@ -9,18 +18,29 @@ import {
   type EncryptedEnvelopeDTO,
 } from "@aura/contracts";
 import { CurrentPrincipal, type Principal } from "../auth/principal";
+import { RateLimitService } from "../auth/rate-limit.service";
 import { SchemaValidationPipe } from "../common/schema-validation.pipe";
+import { MessagesService } from "./messages.service";
 
 @Controller("messages")
 export class MessagesController {
-  constructor(private readonly messages: MessagesService) {}
+  constructor(
+    private readonly messages: MessagesService,
+    @Optional() private readonly rateLimit?: RateLimitService
+  ) {}
 
   @Post()
   async send(
     @CurrentPrincipal() principal: Principal,
     @Body(new SchemaValidationPipe(parseEnvelope)) body: EncryptedEnvelopeDTO
   ) {
-    return this.messages.storeEncryptedEnvelope(principal.userId, body);
+    if (this.rateLimit) {
+      await this.rateLimit.consume("messages.send", {
+        userId: principal.userId,
+        deviceId: principal.deviceId,
+      });
+    }
+    return this.messages.storeEncryptedEnvelope(principal.userId, body, principal);
   }
 
   @Get("sync")
@@ -29,7 +49,19 @@ export class MessagesController {
     @Query(new SchemaValidationPipe(parseSyncQuery))
     query: { conversationId: string; afterSeq: number }
   ) {
-    return this.messages.syncSince(principal.userId, query.conversationId, query.afterSeq);
+    if (this.rateLimit) {
+      await this.rateLimit.consume("messages.sync", {
+        userId: principal.userId,
+        deviceId: principal.deviceId,
+      });
+    }
+    return this.messages.syncSince(
+      principal.userId,
+      query.conversationId,
+      query.afterSeq,
+      50,
+      principal
+    );
   }
 
   @Patch(":id")
@@ -39,7 +71,13 @@ export class MessagesController {
     @Body(new SchemaValidationPipe(parseEditEnvelope))
     body: Pick<EncryptedEnvelopeDTO, "ciphertextB64" | "nonceB64" | "authTagB64" | "keyId">
   ) {
-    return this.messages.editEncryptedEnvelope(principal.userId, messageId, body);
+    if (this.rateLimit) {
+      await this.rateLimit.consume("messages.edit", {
+        userId: principal.userId,
+        deviceId: principal.deviceId,
+      });
+    }
+    return this.messages.editEncryptedEnvelope(principal.userId, messageId, body, principal);
   }
 
   @Delete(":id")
@@ -49,6 +87,12 @@ export class MessagesController {
     @Body(new SchemaValidationPipe(parseTombstoneEnvelope))
     body?: Partial<Pick<EncryptedEnvelopeDTO, "ciphertextB64" | "nonceB64" | "authTagB64" | "keyId">>
   ) {
-    return this.messages.tombstoneEncryptedEnvelope(principal.userId, messageId, body);
+    if (this.rateLimit) {
+      await this.rateLimit.consume("messages.delete", {
+        userId: principal.userId,
+        deviceId: principal.deviceId,
+      });
+    }
+    return this.messages.tombstoneEncryptedEnvelope(principal.userId, messageId, body, principal);
   }
 }

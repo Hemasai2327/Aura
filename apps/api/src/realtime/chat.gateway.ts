@@ -1,4 +1,9 @@
 import {
+  ForbiddenException,
+  Optional,
+  ServiceUnavailableException,
+} from "@nestjs/common";
+import {
   ConnectedSocket,
   MessageBody,
   OnGatewayConnection,
@@ -13,9 +18,25 @@ import {
   parseSocketTypingPayload,
   SchemaValidationError,
 } from "@aura/contracts";
+import { extractBearerToken } from "../auth/auth.guard";
+import { DeviceService } from "../auth/device.service";
+import type { Principal } from "../auth/principal";
+import {
+  RateLimitExceededException,
+  RateLimitService,
+} from "../auth/rate-limit.service";
+import { SessionService } from "../auth/session.service";
 import { isSocketOriginAllowed } from "../config/env";
 import { MessagesService } from "../messages/messages.service";
 import { PrismaService } from "../prisma.service";
+
+function extractSocketAccessToken(client: Socket): string | null {
+  const authToken = client.handshake.auth?.accessToken;
+  if (typeof authToken === "string" && authToken.trim().length > 0) {
+    return authToken.trim();
+  }
+  return extractBearerToken(client.handshake.headers?.authorization);
+}
 
 @WebSocketGateway({
   cors: {
@@ -34,13 +55,35 @@ export class ChatGateway implements OnGatewayConnection {
 
   constructor(
     private readonly messages: MessagesService,
-    private readonly prisma: PrismaService
+    private readonly prisma: PrismaService,
+    private readonly sessions: SessionService,
+    private readonly devices: DeviceService,
+    @Optional() private readonly rateLimit?: RateLimitService
   ) {}
 
-  handleConnection(client: Socket) {
-    const userId = String(client.handshake.auth?.userId ?? "");
-    if (userId) {
-      client.join(`user:${userId}`);
+  private getPrincipal(client: Socket): Principal | null {
+    const candidate = client.data?.principal as Principal | undefined;
+    if (!candidate?.userId || !candidate?.deviceId || !candidate?.sessionId) {
+      return null;
+    }
+    return candidate;
+  }
+
+  async handleConnection(client: Socket): Promise<void> {
+    const accessToken = extractSocketAccessToken(client);
+    if (!accessToken) {
+      client.disconnect(true);
+      return;
+    }
+
+    try {
+      const principal = await this.sessions.authenticate(accessToken);
+      await this.devices.assertActiveDevice(principal);
+      client.data.principal = principal;
+      client.join(`user:${principal.userId}`);
+      client.join(`device:${principal.deviceId}`);
+    } catch {
+      client.disconnect(true);
     }
   }
 
@@ -59,12 +102,18 @@ export class ChatGateway implements OnGatewayConnection {
       };
     }
 
-    const userId = String(client.handshake.auth?.userId ?? "");
-    if (!userId) return { error: "unauthorized" };
-    const member = await this.prisma.conversationMember.findUnique({
-      where: { conversationId_userId: { conversationId: payload.conversationId, userId } },
-    });
-    if (!member) return { error: "forbidden" };
+    const principal = this.getPrincipal(client);
+    if (!principal) {
+      client.disconnect(true);
+      return { error: "unauthorized" };
+    }
+
+    try {
+      await this.devices.authorizeConversation(principal, payload.conversationId, "join");
+    } catch {
+      return { error: "forbidden" };
+    }
+
     client.join(`conv:${payload.conversationId}`);
     return { joined: payload.conversationId };
   }
@@ -89,6 +138,13 @@ export class ChatGateway implements OnGatewayConnection {
     this.server.to(`user:${userId}`).emit("device.revoked", { userId, deviceId });
   }
 
+  disconnectDeviceSockets(_userId: string, deviceId: string) {
+    const room = this.server.in?.(`device:${deviceId}`);
+    if (room && typeof room.disconnectSockets === "function") {
+      room.disconnectSockets(true);
+    }
+  }
+
   @SubscribeMessage("message.send")
   async handleSend(
     @ConnectedSocket() client: Socket,
@@ -105,36 +161,75 @@ export class ChatGateway implements OnGatewayConnection {
       };
     }
 
-    const senderUserId = String(client.handshake.auth?.userId ?? "");
-    const envelope = await this.messages.storeEncryptedEnvelope(senderUserId, dto);
-    client.emit("message.accepted", {
-      clientMsgId: envelope.clientMsgId,
-      messageId: envelope.id,
-      serverSeq: envelope.serverSeq,
-      createdAt: envelope.createdAt,
-    });
-    this.server.to(`conv:${dto.conversationId}`).emit("message.received", envelope);
-    return { accepted: true };
+    const principal = this.getPrincipal(client);
+    if (!principal) {
+      client.disconnect(true);
+      return { error: "unauthorized" };
+    }
+
+    if (this.rateLimit) {
+      try {
+        await this.rateLimit.consume("messages.send", {
+          userId: principal.userId,
+          deviceId: principal.deviceId,
+        });
+      } catch (err) {
+        if (err instanceof RateLimitExceededException) {
+          return { error: "rate_limited", retryAfterSeconds: err.retryAfterSeconds };
+        }
+        if (err instanceof ServiceUnavailableException) {
+          return { error: "service_unavailable" };
+        }
+        throw err;
+      }
+    }
+
+    try {
+      this.devices.assertSenderDeviceMatches(principal, dto.senderDeviceId);
+      await this.devices.authorizeConversation(principal, dto.conversationId, "send");
+      const envelope = await this.messages.storeEncryptedEnvelope(
+        principal.userId,
+        dto,
+        principal
+      );
+      client.emit("message.accepted", {
+        clientMsgId: envelope.clientMsgId,
+        messageId: envelope.id,
+        serverSeq: envelope.serverSeq,
+        createdAt: envelope.createdAt,
+      });
+      this.server.to(`conv:${dto.conversationId}`).emit("message.received", envelope);
+      return { accepted: true };
+    } catch (err) {
+      if (err instanceof ForbiddenException) {
+        return { error: "forbidden" };
+      }
+      throw err;
+    }
   }
 
   @SubscribeMessage("typing.started")
-  handleTypingStart(@MessageBody() rawPayload: unknown) {
-    let payload;
-    try {
-      payload = parseSocketTypingPayload(rawPayload);
-    } catch (err) {
-      return {
-        error: "validation_error",
-        issues: err instanceof SchemaValidationError ? err.issues : ["Invalid payload"],
-      };
-    }
-    this.server.to(`conv:${payload.conversationId}`).emit("typing.started", payload);
-    return { ok: true };
+  async handleTypingStart(
+    @ConnectedSocket() client: Socket,
+    @MessageBody() rawPayload: unknown
+  ) {
+    return this.handleTypingEvent(client, rawPayload, "typing.started");
   }
 
   @SubscribeMessage("typing.stopped")
-  handleTypingStop(@MessageBody() rawPayload: unknown) {
-    let payload;
+  async handleTypingStop(
+    @ConnectedSocket() client: Socket,
+    @MessageBody() rawPayload: unknown
+  ) {
+    return this.handleTypingEvent(client, rawPayload, "typing.stopped");
+  }
+
+  private async handleTypingEvent(
+    client: Socket,
+    rawPayload: unknown,
+    eventName: "typing.started" | "typing.stopped"
+  ) {
+    let payload: { conversationId: string; userId: string };
     try {
       payload = parseSocketTypingPayload(rawPayload);
     } catch (err) {
@@ -143,7 +238,41 @@ export class ChatGateway implements OnGatewayConnection {
         issues: err instanceof SchemaValidationError ? err.issues : ["Invalid payload"],
       };
     }
-    this.server.to(`conv:${payload.conversationId}`).emit("typing.stopped", payload);
+
+    const principal = this.getPrincipal(client);
+    if (!principal) {
+      client.disconnect(true);
+      return { error: "unauthorized" };
+    }
+
+    if (payload.userId !== principal.userId) {
+      return { error: "forbidden" };
+    }
+
+    if (this.rateLimit) {
+      try {
+        await this.rateLimit.consume("typing", {
+          userId: principal.userId,
+          deviceId: principal.deviceId,
+        });
+      } catch (err) {
+        if (err instanceof RateLimitExceededException) {
+          return { error: "rate_limited", retryAfterSeconds: err.retryAfterSeconds };
+        }
+        return { error: "service_unavailable" };
+      }
+    }
+
+    try {
+      await this.devices.authorizeConversation(principal, payload.conversationId, "typing");
+    } catch {
+      return { error: "forbidden" };
+    }
+
+    this.server.to(`conv:${payload.conversationId}`).emit(eventName, {
+      conversationId: payload.conversationId,
+      userId: principal.userId,
+    });
     return { ok: true };
   }
 }

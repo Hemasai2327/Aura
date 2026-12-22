@@ -1,18 +1,20 @@
 import { Module } from "@nestjs/common";
 import { APP_GUARD } from "@nestjs/core";
-import { PrismaService } from "./prisma.service";
-import { HealthController } from "./health.controller";
 import { AuthController } from "./auth/auth.controller";
 import { AuthGuard } from "./auth/auth.guard";
+import { DeviceService } from "./auth/device.service";
 import { IdentityService } from "./auth/identity.service";
+import { RateLimitService } from "./auth/rate-limit.service";
 import { SessionRepository } from "./auth/session.repository";
 import { SessionService } from "./auth/session.service";
+import { HealthController } from "./health.controller";
+import { InvitesController } from "./invites/invites.controller";
 import { MessagesController } from "./messages/messages.controller";
 import { MessagesService } from "./messages/messages.service";
-import { ChatGateway } from "./realtime/chat.gateway";
-import { InvitesController } from "./invites/invites.controller";
 import { MoodsController } from "./moods/moods.controller";
+import { PrismaService } from "./prisma.service";
 import { PrivacyController } from "./privacy/privacy.controller";
+import { ChatGateway } from "./realtime/chat.gateway";
 
 @Module({
   controllers: [
@@ -28,6 +30,8 @@ import { PrivacyController } from "./privacy/privacy.controller";
     IdentityService,
     SessionRepository,
     SessionService,
+    DeviceService,
+    RateLimitService,
     MessagesService,
     ChatGateway,
     {

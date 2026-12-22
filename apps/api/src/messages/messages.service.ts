@@ -1,17 +1,40 @@
-import { Injectable, ForbiddenException, NotFoundException } from "@nestjs/common";
-import { PrismaService } from "../prisma.service";
+import {
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+  Optional,
+} from "@nestjs/common";
 import type { EncryptedEnvelopeDTO, ServerMessageEnvelope } from "@aura/contracts";
 import { assertZeroPlaintextPayload } from "@aura/crypto";
+import { DeviceService } from "../auth/device.service";
+import type { Principal } from "../auth/principal";
+import { PrismaService } from "../prisma.service";
 
 @Injectable()
 export class MessagesService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly devices?: DeviceService
+  ) {}
 
   async storeEncryptedEnvelope(
     senderUserId: string,
-    dto: EncryptedEnvelopeDTO
+    dto: EncryptedEnvelopeDTO,
+    principal?: Principal
   ): Promise<ServerMessageEnvelope> {
     assertZeroPlaintextPayload(dto as unknown as Record<string, unknown>);
+
+    if (principal) {
+      if (principal.userId !== senderUserId) {
+        throw new ForbiddenException("Sender identity does not match authenticated principal.");
+      }
+      if (dto.senderDeviceId !== principal.deviceId) {
+        throw new ForbiddenException("senderDeviceId does not match authenticated device.");
+      }
+      if (this.devices) {
+        await this.devices.authorizeConversation(principal, dto.conversationId, "send");
+      }
+    }
 
     // Verify membership & ensure sender is not blocked
     const members = await this.prisma.conversationMember.findMany({
@@ -23,16 +46,18 @@ export class MessagesService {
     }
 
     const peerIds = members.filter((m) => m.userId !== senderUserId).map((m) => m.userId);
-    const activeBlock = await this.prisma.blockedUser.findFirst({
-      where: {
-        OR: [
-          { blockerId: senderUserId, blockedId: { in: peerIds } },
-          { blockerId: { in: peerIds }, blockedId: senderUserId },
-        ],
-      },
-    });
-    if (activeBlock) {
-      throw new ForbiddenException("Message delivery blocked.");
+    if (peerIds.length > 0) {
+      const activeBlock = await this.prisma.blockedUser.findFirst({
+        where: {
+          OR: [
+            { blockerId: senderUserId, blockedId: { in: peerIds } },
+            { blockerId: { in: peerIds }, blockedId: senderUserId },
+          ],
+        },
+      });
+      if (activeBlock) {
+        throw new ForbiddenException("Message delivery blocked.");
+      }
     }
 
     // Idempotent retry check on (conversationId, clientMsgId)
@@ -80,13 +105,23 @@ export class MessagesService {
     userId: string,
     conversationId: string,
     afterSeq: number,
-    limit = 50
+    limit = 50,
+    principal?: Principal
   ): Promise<ServerMessageEnvelope[]> {
-    const member = await this.prisma.conversationMember.findUnique({
-      where: { conversationId_userId: { conversationId, userId } },
-    });
-    if (!member) {
-      throw new ForbiddenException("Not a member of this conversation.");
+    if (principal) {
+      if (principal.userId !== userId) {
+        throw new ForbiddenException("User identity does not match authenticated principal.");
+      }
+      if (this.devices) {
+        await this.devices.authorizeConversation(principal, conversationId, "sync");
+      }
+    } else {
+      const member = await this.prisma.conversationMember.findUnique({
+        where: { conversationId_userId: { conversationId, userId } },
+      });
+      if (!member) {
+        throw new ForbiddenException("Not a member of this conversation.");
+      }
     }
 
     const rows = await this.prisma.messageEnvelope.findMany({
@@ -100,13 +135,22 @@ export class MessagesService {
   async editEncryptedEnvelope(
     senderUserId: string,
     messageId: string,
-    dto: Pick<EncryptedEnvelopeDTO, "ciphertextB64" | "nonceB64" | "authTagB64" | "keyId">
+    dto: Pick<EncryptedEnvelopeDTO, "ciphertextB64" | "nonceB64" | "authTagB64" | "keyId">,
+    principal?: Principal
   ): Promise<ServerMessageEnvelope> {
     assertZeroPlaintextPayload(dto as unknown as Record<string, unknown>);
     const existing = await this.prisma.messageEnvelope.findUnique({ where: { id: messageId } });
     if (!existing) throw new NotFoundException("Message envelope not found.");
     if (existing.senderUserId !== senderUserId) {
       throw new ForbiddenException("Only the sender can update this message envelope.");
+    }
+    if (principal) {
+      if (principal.userId !== senderUserId) {
+        throw new ForbiddenException("Sender identity does not match authenticated principal.");
+      }
+      if (this.devices) {
+        await this.devices.authorizeConversation(principal, existing.conversationId, "edit");
+      }
     }
 
     const updated = await this.prisma.messageEnvelope.update({
@@ -124,7 +168,8 @@ export class MessagesService {
   async tombstoneEncryptedEnvelope(
     senderUserId: string,
     messageId: string,
-    dto?: Partial<Pick<EncryptedEnvelopeDTO, "ciphertextB64" | "nonceB64" | "authTagB64" | "keyId">>
+    dto?: Partial<Pick<EncryptedEnvelopeDTO, "ciphertextB64" | "nonceB64" | "authTagB64" | "keyId">>,
+    principal?: Principal
   ): Promise<{ id: string; status: "tombstoned" }> {
     if (dto) {
       assertZeroPlaintextPayload(dto as unknown as Record<string, unknown>);
@@ -133,6 +178,14 @@ export class MessagesService {
     if (!existing) throw new NotFoundException("Message envelope not found.");
     if (existing.senderUserId !== senderUserId) {
       throw new ForbiddenException("Only the sender can delete this message envelope.");
+    }
+    if (principal) {
+      if (principal.userId !== senderUserId) {
+        throw new ForbiddenException("Sender identity does not match authenticated principal.");
+      }
+      if (this.devices) {
+        await this.devices.authorizeConversation(principal, existing.conversationId, "delete");
+      }
     }
 
     await this.prisma.messageEnvelope.update({

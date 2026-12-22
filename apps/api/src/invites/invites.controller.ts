@@ -1,16 +1,38 @@
-import { Controller, Param, Post, NotFoundException, BadRequestException } from "@nestjs/common";
+import {
+  BadRequestException,
+  Controller,
+  NotFoundException,
+  Optional,
+  Param,
+  Post,
+} from "@nestjs/common";
 import { createHash, randomBytes } from "crypto";
 import { parseInviteTokenParam } from "@aura/contracts";
+import { DeviceService } from "../auth/device.service";
 import { CurrentPrincipal, type Principal } from "../auth/principal";
+import { RateLimitService } from "../auth/rate-limit.service";
 import { SchemaValidationPipe } from "../common/schema-validation.pipe";
 import { PrismaService } from "../prisma.service";
 
 @Controller("invites")
 export class InvitesController {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly devices?: DeviceService,
+    @Optional() private readonly rateLimit?: RateLimitService
+  ) {}
 
   @Post()
   async createInvite(@CurrentPrincipal() principal: Principal) {
+    if (this.devices) {
+      await this.devices.assertActiveDevice(principal);
+    }
+    if (this.rateLimit) {
+      await this.rateLimit.consume("invites.create", {
+        userId: principal.userId,
+        deviceId: principal.deviceId,
+      });
+    }
     const inviterId = principal.userId;
     const rawToken = randomBytes(18).toString("base64url");
     const tokenHash = createHash("sha256").update(rawToken).digest("hex");
@@ -31,6 +53,15 @@ export class InvitesController {
     @CurrentPrincipal() principal: Principal,
     @Param("token", new SchemaValidationPipe(parseInviteTokenParam)) rawToken: string
   ) {
+    if (this.devices) {
+      await this.devices.assertActiveDevice(principal);
+    }
+    if (this.rateLimit) {
+      await this.rateLimit.consume("invites.redeem", {
+        userId: principal.userId,
+        deviceId: principal.deviceId,
+      });
+    }
     const redeemerId = principal.userId;
     const tokenHash = createHash("sha256").update(rawToken).digest("hex");
     const invite = await this.prisma.inviteToken.findUnique({ where: { tokenHash } });

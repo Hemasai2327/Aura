@@ -4,8 +4,10 @@ import {
   ForbiddenException,
   Get,
   Headers,
+  Optional,
   Param,
   Post,
+  Req,
 } from "@nestjs/common";
 import {
   parseCreateSessionDTO,
@@ -19,38 +21,54 @@ import {
 import { SchemaValidationPipe } from "../common/schema-validation.pipe";
 import { PrismaService } from "../prisma.service";
 import { extractBearerToken } from "./auth.guard";
+import { DeviceService } from "./device.service";
 import { CurrentPrincipal, Public, type Principal } from "./principal";
+import { extractClientIp, RateLimitService } from "./rate-limit.service";
 import { SessionService } from "./session.service";
 
 @Controller("auth")
 export class AuthController {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly sessions: SessionService
+    private readonly sessions: SessionService,
+    @Optional() private readonly devices?: DeviceService,
+    @Optional() private readonly rateLimit?: RateLimitService
   ) {}
 
   @Public()
   @Post("session")
-  createSession(
-    @Body(new SchemaValidationPipe(parseCreateSessionDTO)) dto: CreateSessionDTO
+  async createSession(
+    @Body(new SchemaValidationPipe(parseCreateSessionDTO)) dto: CreateSessionDTO,
+    @Req() request?: { ip?: string; socket?: { remoteAddress?: string } }
   ) {
+    if (this.rateLimit) {
+      await this.rateLimit.consume("auth.session", { ip: extractClientIp(request) });
+    }
     return this.sessions.createSession(dto);
   }
 
   @Public()
   @Post("refresh")
-  refreshSession(
-    @Body(new SchemaValidationPipe(parseRefreshSessionDTO)) dto: RefreshSessionDTO
+  async refreshSession(
+    @Body(new SchemaValidationPipe(parseRefreshSessionDTO)) dto: RefreshSessionDTO,
+    @Req() request?: { ip?: string; socket?: { remoteAddress?: string } }
   ) {
+    if (this.rateLimit) {
+      await this.rateLimit.consume("auth.refresh", { ip: extractClientIp(request) });
+    }
     return this.sessions.refresh(dto.refreshToken);
   }
 
   @Public()
   @Post("logout")
-  logoutSession(
+  async logoutSession(
     @Headers("authorization") authorization: string | undefined,
-    @Body(new SchemaValidationPipe(parseLogoutSessionDTO)) dto: LogoutSessionDTO
+    @Body(new SchemaValidationPipe(parseLogoutSessionDTO)) dto: LogoutSessionDTO,
+    @Req() request?: { ip?: string; socket?: { remoteAddress?: string } }
   ) {
+    if (this.rateLimit) {
+      await this.rateLimit.consume("auth.logout", { ip: extractClientIp(request) });
+    }
     const accessToken = extractBearerToken(authorization) ?? undefined;
     return this.sessions.logout({
       accessToken,
@@ -64,6 +82,9 @@ export class AuthController {
     @CurrentPrincipal() principal: Principal,
     @Param("userId", new SchemaValidationPipe((v) => parseUuidParam(v, "userId"))) userId: string
   ) {
+    if (this.devices) {
+      await this.devices.assertActiveDevice(principal);
+    }
     if (principal.userId !== userId) {
       throw new ForbiddenException("Cannot access another user's devices.");
     }
