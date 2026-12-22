@@ -6,7 +6,11 @@
   "description": "Project AURA — Privacy-first, pair-first messaging with sender-confirmed intent and optional local expression.",
   "scripts": {
     "build": "pnpm -r --if-present build",
+    "lint": "node scripts/lint.mjs",
     "test": "pnpm -r --if-present test",
+    "test:e2e": "node scripts/e2e-smoke.mjs",
+    "test:mobile": "pnpm --filter @aura/mobile test",
+    "security:check": "node scripts/check-release-gates.mjs",
     "typecheck": "pnpm -r --if-present typecheck",
     "dev:api": "pnpm --filter @aura/api start:dev",
     "dev:mobile": "pnpm --filter @aura/mobile start",

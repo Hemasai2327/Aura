@@ -20,7 +20,11 @@ export class AuraApiClient {
     private readonly userId: string,
     private readonly deviceId: string,
     private readonly baseUrl = DEFAULT_API_BASE
-  ) {}
+  ) {
+    if (process.env.EXPO_PUBLIC_DEMO_MODE === "true") {
+      throw new Error("Demo builds must never connect to a live API.");
+    }
+  }
 
   private async request<T>(path: string, init?: RequestInit): Promise<T> {
     const res = await fetch(`${this.baseUrl}${path}`, {

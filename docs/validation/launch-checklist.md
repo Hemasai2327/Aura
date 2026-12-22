@@ -19,3 +19,9 @@ Collect **30–50 adult interviews** + **100+ independent survey responses** (av
 - **Likely to install + invite one contact:** ≥ 40%
 - **Beta test interest:** ≥ 30%
 
+## 4. Pre-Release Safety & Reproducible Baseline Gate
+- Run `pnpm run lint && pnpm run typecheck && pnpm run build && pnpm test && pnpm run test:mobile && pnpm run security:check`.
+- Verify `NODE_ENV=production` fails closed if `AURA_ALPHA_CRYPTO_MODE` is set, `AURA_ALLOW_DEV_AUTH=true`, `AURA_AUTH_MODE !== "jwt-verified"`, or `AURA_DEMO_MODE=true` is paired with a live API URL.
+- Confirm `apps/web-demo` remains 100% static/offline with zero live API calls.
+
+

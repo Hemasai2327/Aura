@@ -1,8 +1,11 @@
 import "reflect-metadata";
 import { NestFactory } from "@nestjs/core";
 import { AppModule } from "./app.module";
+import { assertProductionReleaseGate } from "./config/release-gate";
 
 async function bootstrap() {
+  assertProductionReleaseGate(process.env);
+
   const app = await NestFactory.create(AppModule, {
     // Keep logs minimal; never log HTTP request bodies (zero-knowledge guarantee).
     logger: ["log", "warn", "error"],

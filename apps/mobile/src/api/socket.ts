@@ -25,6 +25,9 @@ export class AuraRealtimeClient {
       onDeviceRevoked?: (deviceId: string) => void;
     }
   ): void {
+    if (process.env.EXPO_PUBLIC_DEMO_MODE === "true") {
+      throw new Error("Demo builds must never connect to a live WebSocket API.");
+    }
     this.disconnect();
     this.socket = io(wsUrl, {
       auth: { userId },

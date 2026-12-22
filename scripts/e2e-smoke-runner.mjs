@@ -1,0 +1,235 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { io } from "socket.io-client";
+import {
+  AlphaEnvelopeAdapter,
+  formatLockScreenNotification,
+  generateAlphaDeviceKeypair,
+} from "../packages/crypto/dist/index.js";
+
+async function apiRequest(fetchImpl, apiBase, path, userId, expectedStatus, options = {}) {
+  const res = await fetchImpl(`${apiBase}${path}`, {
+    ...options,
+    headers: {
+      "content-type": "application/json",
+      "x-aura-user-id": userId,
+      ...(options.headers ?? {}),
+    },
+  });
+  assert.equal(
+    res.status,
+    expectedStatus,
+    `Expected HTTP ${expectedStatus} on ${options.method ?? "GET"} ${path}, got ${res.status}`
+  );
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status} on ${path}: ${await res.text()}`);
+  }
+  return res.json();
+}
+
+export async function cleanupSmokeFixtures(prisma, { userIds = [], conversationIds = [] }) {
+  const errors = [];
+  const runCleanup = async (label, fn) => {
+    try {
+      await fn();
+    } catch (err) {
+      errors.push(`${label}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  if (userIds.length > 0 || conversationIds.length > 0) {
+    await runCleanup("messageEnvelope", () =>
+      prisma.messageEnvelope.deleteMany({
+        where: {
+          OR: [
+            ...(userIds.length > 0 ? [{ senderUserId: { in: userIds } }] : []),
+            ...(conversationIds.length > 0 ? [{ conversationId: { in: conversationIds } }] : []),
+          ],
+        },
+      })
+    );
+  }
+  if (userIds.length > 0) {
+    await runCleanup("conversationMember", () =>
+      prisma.conversationMember.deleteMany({ where: { userId: { in: userIds } } })
+    );
+    await runCleanup("inviteToken", () =>
+      prisma.inviteToken.deleteMany({ where: { inviterId: { in: userIds } } })
+    );
+    await runCleanup("consentRecord", () =>
+      prisma.consentRecord.deleteMany({ where: { userId: { in: userIds } } })
+    );
+    await runCleanup("device", () =>
+      prisma.device.deleteMany({ where: { userId: { in: userIds } } })
+    );
+  }
+  if (conversationIds.length > 0) {
+    await runCleanup("conversation", () =>
+      prisma.conversation.deleteMany({ where: { id: { in: conversationIds } } })
+    );
+  }
+  if (userIds.length > 0) {
+    await runCleanup("user", () =>
+      prisma.user.deleteMany({ where: { id: { in: userIds } } })
+    );
+  }
+
+  if (errors.length > 0) {
+    throw new Error(`Smoke fixture cleanup errors: ${errors.join("; ")}`);
+  }
+}
+
+async function verifySocketDelivery(wsUrl, userId, conversationId) {
+  return new Promise((resolve, reject) => {
+    const socket = io(wsUrl, {
+      auth: { userId },
+      transports: ["websocket"],
+      timeout: 5000,
+    });
+    const timer = setTimeout(() => {
+      socket.disconnect();
+      reject(new Error("Socket.IO join timed out"));
+    }, 5000);
+
+    socket.on("connect_error", (err) => {
+      clearTimeout(timer);
+      socket.disconnect();
+      reject(err);
+    });
+
+    socket.on("connect", () => {
+      socket.emit("conversation.join", { conversationId }, (ack) => {
+        clearTimeout(timer);
+        socket.disconnect();
+        if (ack?.joined !== conversationId) {
+          reject(new Error(`Unexpected socket join ack: ${JSON.stringify(ack)}`));
+          return;
+        }
+        resolve(ack);
+      });
+    });
+  });
+}
+
+export async function runSmokeWithClient({
+  prisma,
+  fetchImpl = fetch,
+  apiBase = process.env.AURA_API_URL ?? "http://localhost:4000/v1",
+  skipSocket = false,
+}) {
+  const suffix = randomUUID().slice(0, 8);
+  const createdUserIds = [];
+  const createdConversationIds = [];
+
+  try {
+    const smokeA = await prisma.user.create({
+      data: {
+        handle: `smoke_a_${suffix}`,
+        emailHash: `smoke_hash_a_${suffix}`,
+        ageConfirmed18Plus: true,
+      },
+    });
+    createdUserIds.push(smokeA.id);
+
+    const smokeB = await prisma.user.create({
+      data: {
+        handle: `smoke_b_${suffix}`,
+        emailHash: `smoke_hash_b_${suffix}`,
+        ageConfirmed18Plus: true,
+      },
+    });
+    createdUserIds.push(smokeB.id);
+
+    const health = await apiRequest(fetchImpl, apiBase, "/health", smokeA.id, 200);
+    assert.equal(health.status, "ok");
+
+    // 1. Invite flow
+    const { inviteUrl } = await apiRequest(fetchImpl, apiBase, "/invites", smokeA.id, 201, {
+      method: "POST",
+    });
+    const token = inviteUrl.split("/").pop();
+    const { conversationId } = await apiRequest(
+      fetchImpl,
+      apiBase,
+      `/invites/${token}/redeem`,
+      smokeB.id,
+      201,
+      { method: "POST" }
+    );
+    createdConversationIds.push(conversationId);
+
+    // 2. Socket join verification (if enabled)
+    if (!skipSocket) {
+      const wsUrl = apiBase.replace(/\/v1\/?$/, "");
+      await verifySocketDelivery(wsUrl, smokeA.id, conversationId);
+    }
+
+    // 3. Client-side envelope encrypt + idempotent send
+    const peerKeys = await generateAlphaDeviceKeypair();
+    const adapter = new AlphaEnvelopeAdapter();
+    const clientMsgId = randomUUID();
+    const envelope = await adapter.encryptMessageEnvelope(
+      conversationId,
+      clientMsgId,
+      `smoke-dev-${suffix}`,
+      peerKeys.publicKeyB64,
+      {
+        schemaVersion: 1,
+        subtype: "text",
+        messageId: clientMsgId,
+        text: "Synthetic smoke check.",
+        intent: { label: "reassuring", source: "user_confirmed", iconKey: "pulse" },
+      }
+    );
+
+    const sent1 = await apiRequest(fetchImpl, apiBase, "/messages", smokeB.id, 201, {
+      method: "POST",
+      body: JSON.stringify(envelope),
+    });
+    const sent2 = await apiRequest(fetchImpl, apiBase, "/messages", smokeB.id, 201, {
+      method: "POST",
+      body: JSON.stringify(envelope),
+    });
+    assert.equal(sent1.id, sent2.id);
+    assert.equal(sent1.serverSeq, 1);
+
+    // 4. Sync & decrypt on recipient
+    const synced = await apiRequest(
+      fetchImpl,
+      apiBase,
+      `/messages/sync?conversationId=${conversationId}&afterSeq=0`,
+      smokeA.id,
+      200
+    );
+    assert.equal(synced.length, 1);
+    const decrypted = await adapter.decryptMessageEnvelope(synced[0], peerKeys.privateKeyB64);
+    assert.equal(decrypted.text, "Synthetic smoke check.");
+    assert.equal(decrypted.intent?.label, "reassuring");
+
+    const lockDisplay = formatLockScreenNotification("SmokePeer", decrypted, false);
+    assert.equal(lockDisplay.title, "SmokePeer • Reassuring");
+    assert.equal(lockDisplay.body, "Synthetic smoke check.");
+
+    // 5. Account deletion via API
+    const delA = await apiRequest(fetchImpl, apiBase, "/account", smokeA.id, 200, {
+      method: "DELETE",
+    });
+    const delB = await apiRequest(fetchImpl, apiBase, "/account", smokeB.id, 200, {
+      method: "DELETE",
+    });
+    assert.equal(delA.status, "deleted");
+    assert.equal(delB.status, "deleted");
+
+    return {
+      conversationId,
+      serverSeq: sent1.serverSeq,
+      lockTitle: lockDisplay.title,
+    };
+  } finally {
+    await cleanupSmokeFixtures(prisma, {
+      userIds: createdUserIds,
+      conversationIds: createdConversationIds,
+    });
+    await prisma.$disconnect();
+  }
+}
