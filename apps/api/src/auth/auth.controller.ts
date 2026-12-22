@@ -1,22 +1,15 @@
 import { BadRequestException, Body, Controller, Get, Param, Post } from "@nestjs/common";
+import { parseRegisterDTO, parseUuidParam, type RegisterDTO } from "@aura/contracts";
+import { SchemaValidationPipe } from "../common/schema-validation.pipe";
 import { PrismaService } from "../prisma.service";
-
-interface RegisterDTO {
-  handle: string;
-  emailHash: string;
-  ageConfirmed18Plus: boolean;
-  platform: "ios" | "android" | "web";
-  identityKey: string;
-  termsVersion?: string;
-}
 
 @Controller("auth")
 export class AuthController {
   constructor(private readonly prisma: PrismaService) {}
 
   @Post("register")
-  async register(@Body() dto: RegisterDTO) {
-    if (!dto.ageConfirmed18Plus) {
+  async register(@Body(new SchemaValidationPipe(parseRegisterDTO)) dto: RegisterDTO) {
+    if (dto.ageConfirmed18Plus !== true) {
       throw new BadRequestException("AURA pilot is restricted to adults (18+).");
     }
     if (!dto.handle?.trim() || !dto.emailHash?.trim() || !dto.identityKey?.trim()) {
@@ -59,7 +52,9 @@ export class AuthController {
   }
 
   @Get("devices/:userId")
-  async getActiveDevices(@Param("userId") userId: string) {
+  async getActiveDevices(
+    @Param("userId", new SchemaValidationPipe((v) => parseUuidParam(v, "userId"))) userId: string
+  ) {
     const devices = await this.prisma.device.findMany({
       where: { userId, revokedAt: null },
       select: { id: true, platform: true, identityKey: true, createdAt: true },

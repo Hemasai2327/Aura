@@ -1,7 +1,8 @@
 import { Body, Controller, Headers, Post } from "@nestjs/common";
 import { PrismaService } from "../prisma.service";
-import type { EncryptedMoodUpdateDTO } from "@aura/contracts";
+import { parseEncryptedMoodUpdateDTO, type EncryptedMoodUpdateDTO } from "@aura/contracts";
 import { assertZeroPlaintextPayload } from "@aura/crypto";
+import { SchemaValidationPipe } from "../common/schema-validation.pipe";
 
 @Controller("moods")
 export class MoodsController {
@@ -10,7 +11,7 @@ export class MoodsController {
   @Post()
   async updateMood(
     @Headers("x-aura-user-id") userId: string,
-    @Body() dto: EncryptedMoodUpdateDTO
+    @Body(new SchemaValidationPipe(parseEncryptedMoodUpdateDTO)) dto: EncryptedMoodUpdateDTO
   ) {
     assertZeroPlaintextPayload(dto as unknown as Record<string, unknown>);
 

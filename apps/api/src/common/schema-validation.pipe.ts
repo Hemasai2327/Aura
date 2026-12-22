@@ -1,0 +1,96 @@
+import {
+  ArgumentsHost,
+  BadRequestException,
+  Catch,
+  ExceptionFilter,
+  HttpException,
+  HttpStatus,
+  Injectable,
+  PayloadTooLargeException,
+  PipeTransform,
+} from "@nestjs/common";
+import { SchemaValidationError } from "@aura/contracts";
+
+interface HttpResponseLike {
+  status(code: number): { json(body: unknown): void };
+}
+
+@Injectable()
+export class SchemaValidationPipe<T> implements PipeTransform<unknown, T> {
+  constructor(private readonly parser: (input: unknown) => T) {}
+
+  transform(value: unknown): T {
+    try {
+      return this.parser(value);
+    } catch (err) {
+      if (err instanceof SchemaValidationError) {
+        if (err.statusCode === 413) {
+          throw new PayloadTooLargeException({
+            statusCode: 413,
+            error: "Payload Too Large",
+            message: err.message,
+            issues: err.issues,
+          });
+        }
+        throw new BadRequestException({
+          statusCode: 400,
+          error: "Bad Request",
+          message: err.message,
+          issues: err.issues,
+        });
+      }
+      throw new BadRequestException({
+        statusCode: 400,
+        error: "Bad Request",
+        message: "Invalid request payload.",
+      });
+    }
+  }
+}
+
+@Catch()
+export class SanitizedExceptionFilter implements ExceptionFilter {
+  catch(exception: unknown, host: ArgumentsHost): void {
+    const ctx = host.switchToHttp();
+    const response = ctx.getResponse<HttpResponseLike>();
+
+    if (exception instanceof HttpException) {
+      const status = exception.getStatus();
+      const body = exception.getResponse();
+      if (typeof body === "object" && body !== null) {
+        const record = body as Record<string, unknown>;
+        response.status(status).json({
+          statusCode: status,
+          error: typeof record.error === "string" ? record.error : HttpStatus[status] ?? "Error",
+          message: typeof record.message === "string" ? record.message : "Request failed.",
+          ...(Array.isArray(record.issues) ? { issues: record.issues } : {}),
+        });
+        return;
+      }
+      response.status(status).json({
+        statusCode: status,
+        error: HttpStatus[status] ?? "Error",
+        message: typeof body === "string" ? body : "Request failed.",
+      });
+      return;
+    }
+
+    if (exception instanceof SchemaValidationError) {
+      const status = exception.statusCode;
+      response.status(status).json({
+        statusCode: status,
+        error: status === 413 ? "Payload Too Large" : "Bad Request",
+        message: exception.message,
+        issues: exception.issues,
+      });
+      return;
+    }
+
+    // Never expose internal error messages or stack traces
+    response.status(HttpStatus.INTERNAL_SERVER_ERROR).json({
+      statusCode: HttpStatus.INTERNAL_SERVER_ERROR,
+      error: "Internal Server Error",
+      message: "An unexpected error occurred.",
+    });
+  }
+}

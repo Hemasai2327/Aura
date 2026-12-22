@@ -1,0 +1,460 @@
+import type {
+  EncryptedEnvelopeDTO,
+  EncryptedMoodUpdateDTO,
+  MoodVisibility,
+  RegisterDTO,
+  ReportAbuseDTO,
+} from "./index";
+
+export const MAX_ENCRYPTED_ENVELOPE_BYTES = 64 * 1024; // 64 KiB
+export const MAX_REQUEST_BODY_BYTES = 128 * 1024; // 128 KiB
+
+export const ALLOWED_CIPHER_VERSIONS = [
+  "alpha-envelope-v1",
+  "signal-dr-v1",
+  "mls-v1",
+] as const;
+
+export const ALLOWED_PLATFORMS = ["ios", "android", "web"] as const;
+
+export const ALLOWED_MOOD_VISIBILITIES: readonly MoodVisibility[] = [
+  "only_me",
+  "selected_contacts",
+  "accepted_contacts",
+] as const;
+
+export const ALLOWED_ABUSE_REASONS = [
+  "harassment",
+  "coercion",
+  "impersonation",
+  "spam",
+  "other",
+] as const;
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const BASE64_REGEX = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+const HANDLE_REGEX = /^[a-zA-Z0-9_.-]{2,64}$/;
+const EMAIL_HASH_REGEX = /^[a-zA-Z0-9_+/=-]{16,256}$/;
+const TERMS_VERSION_REGEX = /^v\d+(?:\.\d+){0,2}$/;
+const KEY_ID_REGEX = /^[a-zA-Z0-9_.:-]{1,128}$/;
+const INVITE_TOKEN_REGEX = /^[A-Za-z0-9_-]{16,128}$/;
+const ISO_DATETIME_REGEX = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+
+export class SchemaValidationError extends Error {
+  readonly code: "VALIDATION_ERROR" | "PAYLOAD_TOO_LARGE";
+  readonly statusCode: 400 | 413;
+  readonly issues: string[];
+
+  constructor(
+    message: string,
+    issues: string[],
+    statusCode: 400 | 413 = 400
+  ) {
+    super(message);
+    this.name = "SchemaValidationError";
+    this.code = statusCode === 413 ? "PAYLOAD_TOO_LARGE" : "VALIDATION_ERROR";
+    this.statusCode = statusCode;
+    this.issues = issues;
+  }
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function assertPlainObject(
+  value: unknown,
+  path: string
+): asserts value is Record<string, unknown> {
+  if (!isPlainObject(value)) {
+    throw new SchemaValidationError(`Invalid ${path} payload.`, [
+      `Expected object at "${path}"`,
+    ]);
+  }
+}
+
+function rejectUnknownKeys(
+  obj: Record<string, unknown>,
+  allowedKeys: ReadonlySet<string>,
+  prefix = ""
+): void {
+  const unexpected: string[] = [];
+  for (const key of Object.keys(obj)) {
+    const keyPath = prefix ? `${prefix}.${key}` : key;
+    if (!allowedKeys.has(key)) {
+      unexpected.push(`Unexpected field at "${keyPath}"`);
+    }
+  }
+  if (unexpected.length > 0) {
+    throw new SchemaValidationError("Unexpected fields in payload.", unexpected);
+  }
+}
+
+function utf8ByteLength(value: unknown): number {
+  const serialized = JSON.stringify(value);
+  if (typeof serialized !== "string") return 0;
+  return new TextEncoder().encode(serialized).length;
+}
+
+function assertMaxEnvelopeSize(value: unknown, maxBytes = MAX_ENCRYPTED_ENVELOPE_BYTES): void {
+  const bytes = utf8ByteLength(value);
+  if (bytes > maxBytes) {
+    throw new SchemaValidationError(
+      `Payload exceeds maximum allowed size of ${maxBytes} bytes.`,
+      [`Payload size exceeds ${maxBytes} bytes`],
+      413
+    );
+  }
+}
+
+function parseUuid(value: unknown, path: string): string {
+  if (typeof value !== "string" || !UUID_REGEX.test(value)) {
+    throw new SchemaValidationError("Validation failed.", [`Expected valid UUID at "${path}"`]);
+  }
+  return value;
+}
+
+function parseBase64(
+  value: unknown,
+  path: string,
+  opts: { allowEmpty?: boolean; minLength?: number; maxLength?: number } = {}
+): string {
+  const { allowEmpty = false, minLength = 1, maxLength = MAX_ENCRYPTED_ENVELOPE_BYTES } = opts;
+  if (typeof value !== "string") {
+    throw new SchemaValidationError("Validation failed.", [`Expected base64 string at "${path}"`]);
+  }
+  if (allowEmpty && value === "") {
+    return value;
+  }
+  if (value.length < minLength) {
+    throw new SchemaValidationError("Validation failed.", [`Value too short at "${path}"`]);
+  }
+  if (value.length > maxLength) {
+    throw new SchemaValidationError(
+      `Payload exceeds maximum allowed size.`,
+      [`Value exceeds maximum length at "${path}"`],
+      413
+    );
+  }
+  if (value.length % 4 !== 0 || !BASE64_REGEX.test(value)) {
+    throw new SchemaValidationError("Validation failed.", [`Expected valid base64 at "${path}"`]);
+  }
+  return value;
+}
+
+function parseIsoDatetime(value: unknown, path: string): string {
+  if (
+    typeof value !== "string" ||
+    !ISO_DATETIME_REGEX.test(value) ||
+    Number.isNaN(Date.parse(value))
+  ) {
+    throw new SchemaValidationError("Validation failed.", [
+      `Expected ISO-8601 datetime at "${path}"`,
+    ]);
+  }
+  return value;
+}
+
+function parseEnum<T extends string>(
+  value: unknown,
+  allowed: readonly T[],
+  path: string
+): T {
+  if (typeof value !== "string" || !allowed.includes(value as T)) {
+    throw new SchemaValidationError("Validation failed.", [
+      `Invalid value at "${path}"`,
+    ]);
+  }
+  return value as T;
+}
+
+function parseKeyId(value: unknown, path: string): string {
+  if (typeof value !== "string" || !KEY_ID_REGEX.test(value)) {
+    throw new SchemaValidationError("Validation failed.", [
+      `Expected valid key identifier at "${path}"`,
+    ]);
+  }
+  return value;
+}
+
+const ENVELOPE_KEYS = new Set([
+  "conversationId",
+  "clientMsgId",
+  "senderDeviceId",
+  "cipherVersion",
+  "ciphertextB64",
+  "nonceB64",
+  "authTagB64",
+  "keyId",
+  "createdAtClient",
+]);
+
+export function parseEnvelope(input: unknown): EncryptedEnvelopeDTO {
+  assertPlainObject(input, "envelope");
+  assertMaxEnvelopeSize(input, MAX_ENCRYPTED_ENVELOPE_BYTES);
+  rejectUnknownKeys(input, ENVELOPE_KEYS);
+
+  return {
+    conversationId: parseUuid(input.conversationId, "conversationId"),
+    clientMsgId: parseUuid(input.clientMsgId, "clientMsgId"),
+    senderDeviceId: parseUuid(input.senderDeviceId, "senderDeviceId"),
+    cipherVersion: parseEnum(input.cipherVersion, ALLOWED_CIPHER_VERSIONS, "cipherVersion"),
+    ciphertextB64: parseBase64(input.ciphertextB64, "ciphertextB64"),
+    nonceB64: parseBase64(input.nonceB64, "nonceB64", { minLength: 4, maxLength: 128 }),
+    authTagB64: parseBase64(input.authTagB64, "authTagB64", { minLength: 4, maxLength: 128 }),
+    keyId: parseKeyId(input.keyId, "keyId"),
+    createdAtClient: parseIsoDatetime(input.createdAtClient, "createdAtClient"),
+  };
+}
+
+const EDIT_ENVELOPE_KEYS = new Set([
+  "ciphertextB64",
+  "nonceB64",
+  "authTagB64",
+  "keyId",
+]);
+
+export function parseEditEnvelope(
+  input: unknown
+): Pick<EncryptedEnvelopeDTO, "ciphertextB64" | "nonceB64" | "authTagB64" | "keyId"> {
+  assertPlainObject(input, "editEnvelope");
+  assertMaxEnvelopeSize(input, MAX_ENCRYPTED_ENVELOPE_BYTES);
+  rejectUnknownKeys(input, EDIT_ENVELOPE_KEYS);
+
+  return {
+    ciphertextB64: parseBase64(input.ciphertextB64, "ciphertextB64"),
+    nonceB64: parseBase64(input.nonceB64, "nonceB64", { minLength: 4, maxLength: 128 }),
+    authTagB64: parseBase64(input.authTagB64, "authTagB64", { minLength: 4, maxLength: 128 }),
+    keyId: parseKeyId(input.keyId, "keyId"),
+  };
+}
+
+export function parseTombstoneEnvelope(
+  input: unknown
+): Partial<Pick<EncryptedEnvelopeDTO, "ciphertextB64" | "nonceB64" | "authTagB64" | "keyId">> | undefined {
+  if (input === undefined) return undefined;
+  assertPlainObject(input, "tombstoneEnvelope");
+  assertMaxEnvelopeSize(input, MAX_ENCRYPTED_ENVELOPE_BYTES);
+  rejectUnknownKeys(input, EDIT_ENVELOPE_KEYS);
+
+  const out: Partial<Pick<EncryptedEnvelopeDTO, "ciphertextB64" | "nonceB64" | "authTagB64" | "keyId">> = {};
+  if (input.ciphertextB64 !== undefined) {
+    out.ciphertextB64 = parseBase64(input.ciphertextB64, "ciphertextB64", { allowEmpty: true });
+  }
+  if (input.nonceB64 !== undefined) {
+    out.nonceB64 = parseBase64(input.nonceB64, "nonceB64", {
+      allowEmpty: true,
+      maxLength: 128,
+    });
+  }
+  if (input.authTagB64 !== undefined) {
+    out.authTagB64 = parseBase64(input.authTagB64, "authTagB64", {
+      allowEmpty: true,
+      maxLength: 128,
+    });
+  }
+  if (input.keyId !== undefined) {
+    out.keyId = parseKeyId(input.keyId, "keyId");
+  }
+  return out;
+}
+
+const REGISTER_KEYS = new Set([
+  "handle",
+  "emailHash",
+  "ageConfirmed18Plus",
+  "platform",
+  "identityKey",
+  "termsVersion",
+]);
+
+export function parseRegisterDTO(input: unknown): RegisterDTO {
+  assertPlainObject(input, "register");
+  assertMaxEnvelopeSize(input, MAX_REQUEST_BODY_BYTES);
+  rejectUnknownKeys(input, REGISTER_KEYS);
+
+  if (input.ageConfirmed18Plus !== true) {
+    throw new SchemaValidationError("AURA pilot is restricted to adults (18+).", [
+      'Expected literal boolean true at "ageConfirmed18Plus"',
+    ]);
+  }
+
+  if (typeof input.handle !== "string" || !HANDLE_REGEX.test(input.handle.trim())) {
+    throw new SchemaValidationError("Validation failed.", ['Invalid value at "handle"']);
+  }
+
+  if (typeof input.emailHash !== "string" || !EMAIL_HASH_REGEX.test(input.emailHash.trim())) {
+    throw new SchemaValidationError("Validation failed.", ['Invalid value at "emailHash"']);
+  }
+
+  const platform = parseEnum(input.platform, ALLOWED_PLATFORMS, "platform");
+  const identityKey = parseBase64(input.identityKey, "identityKey", {
+    minLength: 16,
+    maxLength: 4096,
+  });
+
+  let termsVersion: string | undefined;
+  if (input.termsVersion !== undefined) {
+    if (typeof input.termsVersion !== "string" || !TERMS_VERSION_REGEX.test(input.termsVersion)) {
+      throw new SchemaValidationError("Validation failed.", [
+        'Invalid value at "termsVersion"',
+      ]);
+    }
+    termsVersion = input.termsVersion;
+  }
+
+  return {
+    handle: input.handle.trim().toLowerCase(),
+    emailHash: input.emailHash.trim(),
+    ageConfirmed18Plus: true,
+    platform,
+    identityKey,
+    ...(termsVersion !== undefined ? { termsVersion } : {}),
+  };
+}
+
+const MOOD_UPDATE_KEYS = new Set([
+  "visibility",
+  "visibilityKeyId",
+  "ciphertextB64",
+  "nonceB64",
+  "expiresAt",
+]);
+
+export function parseEncryptedMoodUpdateDTO(input: unknown): EncryptedMoodUpdateDTO {
+  assertPlainObject(input, "moodUpdate");
+  assertMaxEnvelopeSize(input, MAX_ENCRYPTED_ENVELOPE_BYTES);
+  rejectUnknownKeys(input, MOOD_UPDATE_KEYS);
+
+  return {
+    visibility: parseEnum(input.visibility, ALLOWED_MOOD_VISIBILITIES, "visibility"),
+    visibilityKeyId: parseKeyId(input.visibilityKeyId, "visibilityKeyId"),
+    ciphertextB64: parseBase64(input.ciphertextB64, "ciphertextB64"),
+    nonceB64: parseBase64(input.nonceB64, "nonceB64", { minLength: 4, maxLength: 128 }),
+    expiresAt: parseIsoDatetime(input.expiresAt, "expiresAt"),
+  };
+}
+
+const REPORT_ABUSE_KEYS = new Set([
+  "reportedUserId",
+  "reason",
+  "messageFrankingProof",
+]);
+
+const FRANKING_PROOF_KEYS = new Set([
+  "messageId",
+  "senderSignatureB64",
+  "userApprovedExcerpt",
+  "timestamp",
+]);
+
+export function parseReportAbuseDTO(input: unknown): ReportAbuseDTO {
+  assertPlainObject(input, "reportAbuse");
+  assertMaxEnvelopeSize(input, MAX_REQUEST_BODY_BYTES);
+  rejectUnknownKeys(input, REPORT_ABUSE_KEYS);
+
+  const reportedUserId = parseUuid(input.reportedUserId, "reportedUserId");
+  const reason = parseEnum(input.reason, ALLOWED_ABUSE_REASONS, "reason");
+
+  let messageFrankingProof: ReportAbuseDTO["messageFrankingProof"];
+  if (input.messageFrankingProof !== undefined) {
+    assertPlainObject(input.messageFrankingProof, "messageFrankingProof");
+    rejectUnknownKeys(
+      input.messageFrankingProof,
+      FRANKING_PROOF_KEYS,
+      "messageFrankingProof"
+    );
+
+    const proof = input.messageFrankingProof;
+    if (
+      typeof proof.userApprovedExcerpt !== "string" ||
+      proof.userApprovedExcerpt.length < 1 ||
+      proof.userApprovedExcerpt.length > 2000
+    ) {
+      throw new SchemaValidationError("Validation failed.", [
+        'Invalid string length at "messageFrankingProof.userApprovedExcerpt"',
+      ]);
+    }
+
+    messageFrankingProof = {
+      messageId: parseUuid(proof.messageId, "messageFrankingProof.messageId"),
+      senderSignatureB64: parseBase64(
+        proof.senderSignatureB64,
+        "messageFrankingProof.senderSignatureB64",
+        { minLength: 4, maxLength: 4096 }
+      ),
+      userApprovedExcerpt: proof.userApprovedExcerpt,
+      timestamp: parseIsoDatetime(proof.timestamp, "messageFrankingProof.timestamp"),
+    };
+  }
+
+  return {
+    reportedUserId,
+    reason,
+    ...(messageFrankingProof !== undefined ? { messageFrankingProof } : {}),
+  };
+}
+
+export function parseUuidParam(input: unknown, fieldName = "id"): string {
+  return parseUuid(input, fieldName);
+}
+
+export function parseInviteTokenParam(input: unknown): string {
+  if (typeof input !== "string" || !INVITE_TOKEN_REGEX.test(input)) {
+    throw new SchemaValidationError("Validation failed.", [
+      'Invalid invite token at "token"',
+    ]);
+  }
+  return input;
+}
+
+const SYNC_QUERY_KEYS = new Set(["conversationId", "afterSeq"]);
+
+export function parseSyncQuery(input: unknown): { conversationId: string; afterSeq: number } {
+  assertPlainObject(input, "query");
+  rejectUnknownKeys(input, SYNC_QUERY_KEYS);
+
+  const conversationId = parseUuid(input.conversationId, "conversationId");
+  let afterSeq = 0;
+  if (input.afterSeq !== undefined) {
+    const raw =
+      typeof input.afterSeq === "string" ? Number(input.afterSeq) : input.afterSeq;
+    if (
+      typeof raw !== "number" ||
+      !Number.isInteger(raw) ||
+      raw < 0 ||
+      raw > Number.MAX_SAFE_INTEGER
+    ) {
+      throw new SchemaValidationError("Validation failed.", [
+        'Expected non-negative integer at "afterSeq"',
+      ]);
+    }
+    afterSeq = raw;
+  }
+
+  return { conversationId, afterSeq };
+}
+
+const SOCKET_JOIN_KEYS = new Set(["conversationId"]);
+
+export function parseSocketJoinPayload(input: unknown): { conversationId: string } {
+  assertPlainObject(input, "conversation.join");
+  rejectUnknownKeys(input, SOCKET_JOIN_KEYS);
+  return {
+    conversationId: parseUuid(input.conversationId, "conversationId"),
+  };
+}
+
+const SOCKET_TYPING_KEYS = new Set(["conversationId", "userId"]);
+
+export function parseSocketTypingPayload(input: unknown): {
+  conversationId: string;
+  userId: string;
+} {
+  assertPlainObject(input, "typing");
+  rejectUnknownKeys(input, SOCKET_TYPING_KEYS);
+  return {
+    conversationId: parseUuid(input.conversationId, "conversationId"),
+    userId: parseUuid(input.userId, "userId"),
+  };
+}

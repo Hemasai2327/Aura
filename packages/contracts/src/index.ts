@@ -146,3 +146,14 @@ export interface LockScreenNotificationDisplay {
   body: string;
   isFallback: boolean;
 }
+
+export interface RegisterDTO {
+  handle: string;
+  emailHash: string;
+  ageConfirmed18Plus: boolean;
+  platform: "ios" | "android" | "web";
+  identityKey: string;
+  termsVersion?: string;
+}
+
+export * from "./schemas.js";

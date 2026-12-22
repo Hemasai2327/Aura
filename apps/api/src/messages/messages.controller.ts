@@ -1,6 +1,14 @@
 import { Body, Controller, Delete, Get, Headers, Param, Patch, Post, Query } from "@nestjs/common";
 import { MessagesService } from "./messages.service";
-import type { EncryptedEnvelopeDTO } from "@aura/contracts";
+import {
+  parseEditEnvelope,
+  parseEnvelope,
+  parseSyncQuery,
+  parseTombstoneEnvelope,
+  parseUuidParam,
+  type EncryptedEnvelopeDTO,
+} from "@aura/contracts";
+import { SchemaValidationPipe } from "../common/schema-validation.pipe";
 
 @Controller("messages")
 export class MessagesController {
@@ -9,7 +17,7 @@ export class MessagesController {
   @Post()
   async send(
     @Headers("x-aura-user-id") userId: string,
-    @Body() body: EncryptedEnvelopeDTO
+    @Body(new SchemaValidationPipe(parseEnvelope)) body: EncryptedEnvelopeDTO
   ) {
     return this.messages.storeEncryptedEnvelope(userId, body);
   }
@@ -17,17 +25,18 @@ export class MessagesController {
   @Get("sync")
   async sync(
     @Headers("x-aura-user-id") userId: string,
-    @Query("conversationId") conversationId: string,
-    @Query("afterSeq") afterSeq = "0"
+    @Query(new SchemaValidationPipe(parseSyncQuery))
+    query: { conversationId: string; afterSeq: number }
   ) {
-    return this.messages.syncSince(userId, conversationId, Number(afterSeq) || 0);
+    return this.messages.syncSince(userId, query.conversationId, query.afterSeq);
   }
 
   @Patch(":id")
   async edit(
     @Headers("x-aura-user-id") userId: string,
-    @Param("id") messageId: string,
-    @Body() body: Pick<EncryptedEnvelopeDTO, "ciphertextB64" | "nonceB64" | "authTagB64" | "keyId">
+    @Param("id", new SchemaValidationPipe((v) => parseUuidParam(v, "id"))) messageId: string,
+    @Body(new SchemaValidationPipe(parseEditEnvelope))
+    body: Pick<EncryptedEnvelopeDTO, "ciphertextB64" | "nonceB64" | "authTagB64" | "keyId">
   ) {
     return this.messages.editEncryptedEnvelope(userId, messageId, body);
   }
@@ -35,8 +44,9 @@ export class MessagesController {
   @Delete(":id")
   async remove(
     @Headers("x-aura-user-id") userId: string,
-    @Param("id") messageId: string,
-    @Body() body?: Partial<Pick<EncryptedEnvelopeDTO, "ciphertextB64" | "nonceB64" | "authTagB64" | "keyId">>
+    @Param("id", new SchemaValidationPipe((v) => parseUuidParam(v, "id"))) messageId: string,
+    @Body(new SchemaValidationPipe(parseTombstoneEnvelope))
+    body?: Partial<Pick<EncryptedEnvelopeDTO, "ciphertextB64" | "nonceB64" | "authTagB64" | "keyId">>
   ) {
     return this.messages.tombstoneEncryptedEnvelope(userId, messageId, body);
   }

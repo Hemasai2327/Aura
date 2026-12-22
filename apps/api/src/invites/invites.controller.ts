@@ -1,5 +1,7 @@
 import { Controller, Headers, Param, Post, NotFoundException, BadRequestException } from "@nestjs/common";
 import { createHash, randomBytes } from "crypto";
+import { parseInviteTokenParam } from "@aura/contracts";
+import { SchemaValidationPipe } from "../common/schema-validation.pipe";
 import { PrismaService } from "../prisma.service";
 
 @Controller("invites")
@@ -25,7 +27,7 @@ export class InvitesController {
   @Post(":token/redeem")
   async redeemInvite(
     @Headers("x-aura-user-id") redeemerId: string,
-    @Param("token") rawToken: string
+    @Param("token", new SchemaValidationPipe(parseInviteTokenParam)) rawToken: string
   ) {
     const tokenHash = createHash("sha256").update(rawToken).digest("hex");
     const invite = await this.prisma.inviteToken.findUnique({ where: { tokenHash } });

@@ -7,11 +7,27 @@ import {
   WebSocketServer,
 } from "@nestjs/websockets";
 import type { Server, Socket } from "socket.io";
-import type { EncryptedEnvelopeDTO } from "@aura/contracts";
+import {
+  parseEnvelope,
+  parseSocketJoinPayload,
+  parseSocketTypingPayload,
+  SchemaValidationError,
+} from "@aura/contracts";
 import { MessagesService } from "../messages/messages.service";
 import { PrismaService } from "../prisma.service";
 
-@WebSocketGateway({ cors: { origin: true } })
+function parseCorsOriginEnv(): string[] | boolean {
+  const raw = process.env.CORS_ORIGIN?.trim();
+  if (!raw) {
+    return process.env.NODE_ENV === "production" ? false : true;
+  }
+  return raw
+    .split(",")
+    .map((o) => o.trim())
+    .filter(Boolean);
+}
+
+@WebSocketGateway({ cors: { origin: parseCorsOriginEnv() } })
 export class ChatGateway implements OnGatewayConnection {
   @WebSocketServer()
   server!: Server;
@@ -31,8 +47,18 @@ export class ChatGateway implements OnGatewayConnection {
   @SubscribeMessage("conversation.join")
   async handleJoin(
     @ConnectedSocket() client: Socket,
-    @MessageBody() payload: { conversationId: string }
+    @MessageBody() rawPayload: unknown
   ) {
+    let payload: { conversationId: string };
+    try {
+      payload = parseSocketJoinPayload(rawPayload);
+    } catch (err) {
+      return {
+        error: "validation_error",
+        issues: err instanceof SchemaValidationError ? err.issues : ["Invalid payload"],
+      };
+    }
+
     const userId = String(client.handshake.auth?.userId ?? "");
     if (!userId) return { error: "unauthorized" };
     const member = await this.prisma.conversationMember.findUnique({
@@ -66,8 +92,19 @@ export class ChatGateway implements OnGatewayConnection {
   @SubscribeMessage("message.send")
   async handleSend(
     @ConnectedSocket() client: Socket,
-    @MessageBody() dto: EncryptedEnvelopeDTO
+    @MessageBody() rawDto: unknown
   ) {
+    let dto;
+    try {
+      dto = parseEnvelope(rawDto);
+    } catch (err) {
+      return {
+        error: "validation_error",
+        statusCode: err instanceof SchemaValidationError ? err.statusCode : 400,
+        issues: err instanceof SchemaValidationError ? err.issues : ["Invalid envelope"],
+      };
+    }
+
     const senderUserId = String(client.handshake.auth?.userId ?? "");
     const envelope = await this.messages.storeEncryptedEnvelope(senderUserId, dto);
     client.emit("message.accepted", {
@@ -77,15 +114,36 @@ export class ChatGateway implements OnGatewayConnection {
       createdAt: envelope.createdAt,
     });
     this.server.to(`conv:${dto.conversationId}`).emit("message.received", envelope);
+    return { accepted: true };
   }
 
   @SubscribeMessage("typing.started")
-  handleTypingStart(@MessageBody() payload: { conversationId: string; userId: string }) {
+  handleTypingStart(@MessageBody() rawPayload: unknown) {
+    let payload;
+    try {
+      payload = parseSocketTypingPayload(rawPayload);
+    } catch (err) {
+      return {
+        error: "validation_error",
+        issues: err instanceof SchemaValidationError ? err.issues : ["Invalid payload"],
+      };
+    }
     this.server.to(`conv:${payload.conversationId}`).emit("typing.started", payload);
+    return { ok: true };
   }
 
   @SubscribeMessage("typing.stopped")
-  handleTypingStop(@MessageBody() payload: { conversationId: string; userId: string }) {
+  handleTypingStop(@MessageBody() rawPayload: unknown) {
+    let payload;
+    try {
+      payload = parseSocketTypingPayload(rawPayload);
+    } catch (err) {
+      return {
+        error: "validation_error",
+        issues: err instanceof SchemaValidationError ? err.issues : ["Invalid payload"],
+      };
+    }
     this.server.to(`conv:${payload.conversationId}`).emit("typing.stopped", payload);
+    return { ok: true };
   }
 }

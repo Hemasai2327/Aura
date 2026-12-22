@@ -5,6 +5,7 @@ import type {
   ServerMessageEnvelope,
 } from "@aura/contracts";
 import { AlphaEnvelopeAdapter } from "@aura/crypto";
+import { getClientConfig } from "../config/env";
 
 export interface RealtimeMessageEvent {
   envelope: ServerMessageEnvelope;
@@ -16,7 +17,7 @@ export class AuraRealtimeClient {
   private readonly crypto = new AlphaEnvelopeAdapter();
 
   connect(
-    wsUrl: string,
+    wsUrl: string | undefined,
     userId: string,
     conversationId: string,
     localPrivateKeyB64: string,
@@ -28,8 +29,12 @@ export class AuraRealtimeClient {
     if (process.env.EXPO_PUBLIC_DEMO_MODE === "true") {
       throw new Error("Demo builds must never connect to a live WebSocket API.");
     }
+    const config = getClientConfig();
+    if (config.demo) {
+      throw new Error("Demo builds must never connect to a live WebSocket API.");
+    }
     this.disconnect();
-    this.socket = io(wsUrl, {
+    this.socket = io(wsUrl ?? config.socketUrl, {
       auth: { userId },
       transports: ["websocket"],
     });

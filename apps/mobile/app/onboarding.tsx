@@ -3,9 +3,10 @@ import { Pressable, SafeAreaView, StyleSheet, Switch, Text, TextInput, View } fr
 import { useRouter } from "expo-router";
 import { generateAlphaDeviceKeypair } from "@aura/crypto";
 import { AuraApiClient } from "../src/api/client";
+import { getClientConfig } from "../src/config/env";
 import { saveDeviceIdentity, updateStoredSession } from "../src/storage/securePrefs";
 
-const API_BASE = "http://localhost:4000/v1";
+const API_BASE = getClientConfig().apiBaseUrl;
 
 /**
  * Progressive-permission onboarding (Gap 9 & Gap 10):

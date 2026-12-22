@@ -10,20 +10,25 @@ import {
   listOutboxEnvelopes,
   removeOutboxEnvelope,
 } from "../storage/localDb";
-
-const DEFAULT_API_BASE = "http://localhost:4000/v1";
+import { getClientConfig } from "../config/env";
 
 export class AuraApiClient {
   private readonly crypto = new AlphaEnvelopeAdapter();
+  private readonly baseUrl: string;
 
   constructor(
     private readonly userId: string,
     private readonly deviceId: string,
-    private readonly baseUrl = DEFAULT_API_BASE
+    baseUrl?: string
   ) {
     if (process.env.EXPO_PUBLIC_DEMO_MODE === "true") {
       throw new Error("Demo builds must never connect to a live API.");
     }
+    const config = getClientConfig();
+    if (config.demo) {
+      throw new Error("Demo builds must never connect to a live API.");
+    }
+    this.baseUrl = baseUrl ?? config.apiBaseUrl;
   }
 
   private async request<T>(path: string, init?: RequestInit): Promise<T> {

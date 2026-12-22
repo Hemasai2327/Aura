@@ -1,7 +1,8 @@
 import { Body, Controller, Delete, Headers, Param, Post } from "@nestjs/common";
 import { PrismaService } from "../prisma.service";
 import { ChatGateway } from "../realtime/chat.gateway";
-import type { ReportAbuseDTO } from "@aura/contracts";
+import { parseReportAbuseDTO, parseUuidParam, type ReportAbuseDTO } from "@aura/contracts";
+import { SchemaValidationPipe } from "../common/schema-validation.pipe";
 
 @Controller()
 export class PrivacyController {
@@ -13,7 +14,8 @@ export class PrivacyController {
   @Post("blocks/:blockedId")
   async blockUser(
     @Headers("x-aura-user-id") blockerId: string,
-    @Param("blockedId") blockedId: string
+    @Param("blockedId", new SchemaValidationPipe((v) => parseUuidParam(v, "blockedId")))
+    blockedId: string
   ) {
     await this.prisma.blockedUser.upsert({
       where: { blockerId_blockedId: { blockerId, blockedId } },
@@ -27,7 +29,8 @@ export class PrivacyController {
   @Delete("blocks/:blockedId")
   async unblockUser(
     @Headers("x-aura-user-id") blockerId: string,
-    @Param("blockedId") blockedId: string
+    @Param("blockedId", new SchemaValidationPipe((v) => parseUuidParam(v, "blockedId")))
+    blockedId: string
   ) {
     await this.prisma.blockedUser.deleteMany({ where: { blockerId, blockedId } });
     return { status: "unblocked", blockedId };
@@ -36,7 +39,8 @@ export class PrivacyController {
   @Delete("devices/:deviceId")
   async revokeDevice(
     @Headers("x-aura-user-id") userId: string,
-    @Param("deviceId") deviceId: string
+    @Param("deviceId", new SchemaValidationPipe((v) => parseUuidParam(v, "deviceId")))
+    deviceId: string
   ) {
     await this.prisma.device.updateMany({
       where: { id: deviceId, userId },
@@ -49,7 +53,7 @@ export class PrivacyController {
   @Post("reports")
   async reportAbuse(
     @Headers("x-aura-user-id") reporterUserId: string,
-    @Body() dto: ReportAbuseDTO
+    @Body(new SchemaValidationPipe(parseReportAbuseDTO)) dto: ReportAbuseDTO
   ) {
     const report = await this.prisma.abuseReport.create({
       data: {

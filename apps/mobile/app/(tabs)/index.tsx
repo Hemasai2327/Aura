@@ -18,9 +18,11 @@ import { getPrivateKeyB64, getStoredSession, type StoredSession } from "../../sr
 import { AuraApiClient } from "../../src/api/client";
 import { AuraRealtimeClient } from "../../src/api/socket";
 import { LiveExpressionMirror } from "../../src/components/LiveExpressionMirror";
+import { getClientConfig } from "../../src/config/env";
 
-const WS_BASE = "http://localhost:4000";
-const API_BASE = "http://localhost:4000/v1";
+const CLIENT_CONFIG = getClientConfig();
+const WS_BASE = CLIENT_CONFIG.socketUrl;
+const API_BASE = CLIENT_CONFIG.apiBaseUrl;
 
 const DEMO_CONVERSATION_ID = "conv-ananya";
 const DEMO_CONTACT_ID = "ananya";
