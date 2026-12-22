@@ -170,8 +170,9 @@ test("PrivacyController evicts blocked pair sockets and broadcasts device.revoke
   };
 
   const controller = new PrivacyController(prisma, mockGateway);
-  await controller.blockUser("u-ananya", "u-hemasai");
-  await controller.revokeDevice("u-ananya", "dev-old");
+  const ananyaPrincipal = { userId: "u-ananya", deviceId: "dev-ananya", sessionId: "sess-ananya" };
+  await controller.blockUser(ananyaPrincipal, "u-hemasai");
+  await controller.revokeDevice(ananyaPrincipal, "dev-old");
 
   assert.deepEqual(events, [
     ["evict", "u-ananya", "u-hemasai"],
@@ -195,16 +196,13 @@ test("PrivacyController evicts blocked pair sockets and broadcasts device.revoke
   );
 });
 
-test("AuthController enforces 18+ age gating on registration", async () => {
+test("AuthController enforces verified Principal on device lookup", async () => {
   const { prisma } = createMockPrisma();
-  const auth = new AuthController(prisma);
+  const auth = new AuthController(prisma, {});
   await assert.rejects(() =>
-    auth.register({
-      handle: "minor_user",
-      emailHash: "hash",
-      ageConfirmed18Plus: false,
-      platform: "android",
-      identityKey: "pubKeyB64",
-    })
+    auth.getActiveDevices(
+      { userId: "u-alice", deviceId: "dev-a", sessionId: "sess-a" },
+      "u-bob"
+    )
   );
 });

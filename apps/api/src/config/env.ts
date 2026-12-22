@@ -16,6 +16,7 @@ export interface ServerConfig {
   cryptoMode: string;
   alphaCryptoMode?: string;
   authMode: "dev-header" | "jwt-verified";
+  identityVerifier: "oidc-jwks" | "test-fake";
   allowDevAuth: boolean;
   demoMode: boolean;
   logLevel: "debug" | "info" | "warn" | "error";
@@ -257,6 +258,18 @@ export function parseServerEnv(raw: NodeJS.ProcessEnv = process.env): ServerConf
     throw new Error(`Invalid AURA_AUTH_MODE "${authModeRaw}".`);
   }
 
+  const identityVerifierRaw = (
+    raw.AURA_IDENTITY_VERIFIER ?? (isDevLike ? "test-fake" : "oidc-jwks")
+  ).trim();
+  if (identityVerifierRaw !== "oidc-jwks" && identityVerifierRaw !== "test-fake") {
+    throw new Error(`Invalid AURA_IDENTITY_VERIFIER "${identityVerifierRaw}".`);
+  }
+  if (!isDevLike && identityVerifierRaw === "test-fake") {
+    throw new Error(
+      `Local test-fake identity verifier is forbidden in ${env}.`
+    );
+  }
+
   const logLevelRaw = (raw.LOG_LEVEL ?? "info").trim();
   const logLevel = VALID_LOG_LEVELS.has(logLevelRaw)
     ? (logLevelRaw as ServerConfig["logLevel"])
@@ -275,6 +288,7 @@ export function parseServerEnv(raw: NodeJS.ProcessEnv = process.env): ServerConf
     cryptoMode: (raw.AURA_CRYPTO_MODE ?? "alpha-envelope-v1").trim(),
     alphaCryptoMode: raw.AURA_ALPHA_CRYPTO_MODE?.trim() || undefined,
     authMode: authModeRaw,
+    identityVerifier: identityVerifierRaw,
     allowDevAuth: raw.AURA_ALLOW_DEV_AUTH === "true",
     demoMode: raw.AURA_DEMO_MODE === "true",
     logLevel,

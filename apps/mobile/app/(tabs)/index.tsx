@@ -14,7 +14,7 @@ import {
   loadSuppressionState,
   saveLocalMessage,
 } from "../../src/storage/localDb";
-import { getPrivateKeyB64, getStoredSession, type StoredSession } from "../../src/storage/securePrefs";
+import { getPrivateKeyB64, getSessionTokens, getStoredSession, type StoredSession } from "../../src/storage/securePrefs";
 import { AuraApiClient } from "../../src/api/client";
 import { AuraRealtimeClient } from "../../src/api/socket";
 import { LiveExpressionMirror } from "../../src/components/LiveExpressionMirror";
@@ -139,9 +139,11 @@ export default function ChatsScreen() {
     }).catch(() => {});
 
     if (session?.activeConversationId && session?.peerUserId) {
-      const apiClient = new AuraApiClient(session.userId, session.deviceId, API_BASE);
       void (async () => {
         try {
+          const tokens = await getSessionTokens();
+          if (!tokens?.accessToken) return;
+          const apiClient = new AuraApiClient(session.deviceId, tokens.accessToken, API_BASE);
           const peerPub = await apiClient.getPeerIdentityKey(session.peerUserId!);
           if (!peerPub) return;
           await apiClient.sendEncryptedMessage(session.activeConversationId!, msgId, peerPub, {

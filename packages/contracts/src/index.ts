@@ -156,4 +156,40 @@ export interface RegisterDTO {
   termsVersion?: string;
 }
 
+export interface CreateSessionDTO {
+  identityAssertion: string;
+  handle: string;
+  platform: "ios" | "android" | "web";
+  identityKey: string;
+  deviceId?: string;
+  nonce?: string;
+  ageConfirmed18Plus: true;
+  termsAccepted: true;
+  privacyAccepted: true;
+  termsVersion: string;
+  privacyVersion: string;
+  optionalCameraAccepted?: boolean;
+}
+
+export interface RefreshSessionDTO {
+  refreshToken: string;
+}
+
+export interface LogoutSessionDTO {
+  refreshToken?: string;
+  revokeAllDevices?: boolean;
+}
+
+export interface AuthSessionResponse {
+  userId: string;
+  deviceId: string;
+  sessionId: string;
+  handle: string;
+  identityKey: string;
+  accessToken: string;
+  refreshToken: string;
+  accessExpiresAt: string;
+  refreshExpiresAt: string;
+}
+
 export * from "./schemas.js";

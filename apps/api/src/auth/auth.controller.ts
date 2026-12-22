@@ -1,60 +1,72 @@
-import { BadRequestException, Body, Controller, Get, Param, Post } from "@nestjs/common";
-import { parseRegisterDTO, parseUuidParam, type RegisterDTO } from "@aura/contracts";
+import {
+  Body,
+  Controller,
+  ForbiddenException,
+  Get,
+  Headers,
+  Param,
+  Post,
+} from "@nestjs/common";
+import {
+  parseCreateSessionDTO,
+  parseLogoutSessionDTO,
+  parseRefreshSessionDTO,
+  parseUuidParam,
+  type CreateSessionDTO,
+  type LogoutSessionDTO,
+  type RefreshSessionDTO,
+} from "@aura/contracts";
 import { SchemaValidationPipe } from "../common/schema-validation.pipe";
 import { PrismaService } from "../prisma.service";
+import { extractBearerToken } from "./auth.guard";
+import { CurrentPrincipal, Public, type Principal } from "./principal";
+import { SessionService } from "./session.service";
 
 @Controller("auth")
 export class AuthController {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly sessions: SessionService
+  ) {}
 
-  @Post("register")
-  async register(@Body(new SchemaValidationPipe(parseRegisterDTO)) dto: RegisterDTO) {
-    if (dto.ageConfirmed18Plus !== true) {
-      throw new BadRequestException("AURA pilot is restricted to adults (18+).");
-    }
-    if (!dto.handle?.trim() || !dto.emailHash?.trim() || !dto.identityKey?.trim()) {
-      throw new BadRequestException("handle, emailHash, and identityKey are required.");
-    }
+  @Public()
+  @Post("session")
+  createSession(
+    @Body(new SchemaValidationPipe(parseCreateSessionDTO)) dto: CreateSessionDTO
+  ) {
+    return this.sessions.createSession(dto);
+  }
 
-    const version = dto.termsVersion ?? "v1.0";
-    const result = await this.prisma.$transaction(async (tx) => {
-      const user = await tx.user.create({
-        data: {
-          handle: dto.handle.trim().toLowerCase(),
-          emailHash: dto.emailHash.trim(),
-          ageConfirmed18Plus: true,
-          consentRecords: {
-            create: [
-              { consentType: "age_18_plus", version, granted: true },
-              { consentType: "terms", version, granted: true },
-              { consentType: "privacy", version, granted: true },
-            ],
-          },
-          devices: {
-            create: {
-              platform: dto.platform ?? "android",
-              identityKey: dto.identityKey.trim(),
-            },
-          },
-        },
-        include: { devices: true },
-      });
+  @Public()
+  @Post("refresh")
+  refreshSession(
+    @Body(new SchemaValidationPipe(parseRefreshSessionDTO)) dto: RefreshSessionDTO
+  ) {
+    return this.sessions.refresh(dto.refreshToken);
+  }
 
-      return {
-        userId: user.id,
-        deviceId: user.devices[0]!.id,
-        handle: user.handle,
-        identityKey: user.devices[0]!.identityKey,
-      };
+  @Public()
+  @Post("logout")
+  logoutSession(
+    @Headers("authorization") authorization: string | undefined,
+    @Body(new SchemaValidationPipe(parseLogoutSessionDTO)) dto: LogoutSessionDTO
+  ) {
+    const accessToken = extractBearerToken(authorization) ?? undefined;
+    return this.sessions.logout({
+      accessToken,
+      refreshToken: dto?.refreshToken,
+      revokeAllDevices: dto?.revokeAllDevices,
     });
-
-    return result;
   }
 
   @Get("devices/:userId")
   async getActiveDevices(
+    @CurrentPrincipal() principal: Principal,
     @Param("userId", new SchemaValidationPipe((v) => parseUuidParam(v, "userId"))) userId: string
   ) {
+    if (principal.userId !== userId) {
+      throw new ForbiddenException("Cannot access another user's devices.");
+    }
     const devices = await this.prisma.device.findMany({
       where: { userId, revokedAt: null },
       select: { id: true, platform: true, identityKey: true, createdAt: true },
@@ -63,4 +75,3 @@ export class AuthController {
     return { userId, devices };
   }
 }
-

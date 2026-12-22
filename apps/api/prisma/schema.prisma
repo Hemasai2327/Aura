@@ -12,18 +12,23 @@ model User {
   id                  String   @id @default(uuid())
   handle              String   @unique
   emailHash           String   @unique
+  identityProvider    String?
+  identitySubject     String?
   ageConfirmed18Plus  Boolean  @default(false)
   homeRegion          String   @default("ap-south-1")
   createdAt           DateTime @default(now())
   deletedAt           DateTime?
 
   devices             Device[]
+  sessions            DeviceSession[]
   consentRecords      ConsentRecord[]
   sentMessages        MessageEnvelope[] @relation("SenderMessages")
   invitesCreated      InviteToken[]     @relation("InviterTokens")
   moodEnvelopes       EncryptedMoodEnvelope[]
   blocksInitiated     BlockedUser[]     @relation("Blocker")
   blocksReceived      BlockedUser[]     @relation("Blocked")
+
+  @@unique([identityProvider, identitySubject])
 }
 
 model Device {
@@ -35,8 +40,29 @@ model Device {
   revokedAt   DateTime?
   createdAt   DateTime @default(now())
 
-  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user        User            @relation(fields: [userId], references: [id], onDelete: Cascade)
   prekeys     Prekey[]
+  sessions    DeviceSession[]
+}
+
+model DeviceSession {
+  id                  String    @id @default(uuid())
+  userId              String
+  deviceId            String
+  familyId            String
+  accessTokenHash     String    @unique
+  refreshTokenHash    String    @unique
+  accessExpiresAt     DateTime
+  refreshExpiresAt    DateTime
+  revokedAt           DateTime?
+  replacedBySessionId String?
+  createdAt           DateTime  @default(now())
+
+  user                User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  device              Device    @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@index([userId, deviceId])
+  @@index([familyId])
 }
 
 model Prekey {

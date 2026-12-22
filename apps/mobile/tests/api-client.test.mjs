@@ -41,27 +41,31 @@ function loadAuraApiClient() {
   return mod.exports.AuraApiClient;
 }
 
-test("AuraApiClient.register enforces demo-mode guard", async () => {
+test("AuraApiClient.createSession enforces demo-mode guard", async () => {
   const AuraApiClient = loadAuraApiClient();
   const prevDemo = process.env.EXPO_PUBLIC_DEMO_MODE;
   const payload = {
+    identityAssertion: "fake.assertion.token",
     handle: "alice_18",
-    emailHash: "a".repeat(64),
-    ageConfirmed18Plus: true,
     platform: "ios",
     identityKey: "MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTI=",
+    ageConfirmed18Plus: true,
+    termsAccepted: true,
+    privacyAccepted: true,
+    termsVersion: "v1.0",
+    privacyVersion: "v1.0",
   };
 
   try {
     process.env.EXPO_PUBLIC_DEMO_MODE = "true";
     await assert.rejects(
-      () => AuraApiClient.register("https://api.aura.example/v1", payload),
+      () => AuraApiClient.createSession("https://api.aura.example/v1", payload),
       /demo/i
     );
 
     process.env.EXPO_PUBLIC_DEMO_MODE = "false";
     await assert.rejects(
-      () => AuraApiClient.register("offline://demo", payload),
+      () => AuraApiClient.createSession("offline://demo", payload),
       /demo/i
     );
   } finally {

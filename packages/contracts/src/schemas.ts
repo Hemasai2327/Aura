@@ -1,7 +1,10 @@
 import type {
+  CreateSessionDTO,
   EncryptedEnvelopeDTO,
   EncryptedMoodUpdateDTO,
+  LogoutSessionDTO,
   MoodVisibility,
+  RefreshSessionDTO,
   RegisterDTO,
   ReportAbuseDTO,
 } from "./index";
@@ -457,4 +460,162 @@ export function parseSocketTypingPayload(input: unknown): {
     conversationId: parseUuid(input.conversationId, "conversationId"),
     userId: parseUuid(input.userId, "userId"),
   };
+}
+
+const OPAQUE_TOKEN_REGEX = /^[A-Za-z0-9_-]{32,256}$/;
+const NONCE_REGEX = /^[A-Za-z0-9_.:-]{8,256}$/;
+
+const CREATE_SESSION_KEYS = new Set([
+  "identityAssertion",
+  "handle",
+  "platform",
+  "identityKey",
+  "deviceId",
+  "nonce",
+  "ageConfirmed18Plus",
+  "termsAccepted",
+  "privacyAccepted",
+  "termsVersion",
+  "privacyVersion",
+  "optionalCameraAccepted",
+]);
+
+function parseLiteralTrue(value: unknown, path: string, message: string): true {
+  if (value !== true) {
+    throw new SchemaValidationError(message, [`Expected literal boolean true at "${path}"`]);
+  }
+  return true;
+}
+
+function parseVersionString(value: unknown, path: string): string {
+  if (typeof value !== "string" || !TERMS_VERSION_REGEX.test(value)) {
+    throw new SchemaValidationError("Validation failed.", [`Invalid value at "${path}"`]);
+  }
+  return value;
+}
+
+export function parseCreateSessionDTO(input: unknown): CreateSessionDTO {
+  assertPlainObject(input, "createSession");
+  assertMaxEnvelopeSize(input, MAX_REQUEST_BODY_BYTES);
+  rejectUnknownKeys(input, CREATE_SESSION_KEYS);
+
+  if (
+    typeof input.identityAssertion !== "string" ||
+    input.identityAssertion.trim().length < 8 ||
+    input.identityAssertion.length > 8192
+  ) {
+    throw new SchemaValidationError("Validation failed.", [
+      'Expected non-empty assertion string at "identityAssertion"',
+    ]);
+  }
+
+  const ageConfirmed18Plus = parseLiteralTrue(
+    input.ageConfirmed18Plus,
+    "ageConfirmed18Plus",
+    "AURA pilot is restricted to adults (18+)."
+  );
+  const termsAccepted = parseLiteralTrue(
+    input.termsAccepted,
+    "termsAccepted",
+    "Explicit acceptance of terms is required."
+  );
+  const privacyAccepted = parseLiteralTrue(
+    input.privacyAccepted,
+    "privacyAccepted",
+    "Explicit acceptance of privacy policy is required."
+  );
+
+  if (typeof input.handle !== "string" || !HANDLE_REGEX.test(input.handle.trim())) {
+    throw new SchemaValidationError("Validation failed.", ['Invalid value at "handle"']);
+  }
+
+  const platform = parseEnum(input.platform, ALLOWED_PLATFORMS, "platform");
+  const identityKey = parseBase64(input.identityKey, "identityKey", {
+    minLength: 16,
+    maxLength: 4096,
+  });
+  const termsVersion = parseVersionString(input.termsVersion, "termsVersion");
+  const privacyVersion = parseVersionString(input.privacyVersion, "privacyVersion");
+
+  const deviceId =
+    input.deviceId !== undefined ? parseUuid(input.deviceId, "deviceId") : undefined;
+
+  let nonce: string | undefined;
+  if (input.nonce !== undefined) {
+    if (typeof input.nonce !== "string" || !NONCE_REGEX.test(input.nonce)) {
+      throw new SchemaValidationError("Validation failed.", ['Invalid value at "nonce"']);
+    }
+    nonce = input.nonce;
+  }
+
+  let optionalCameraAccepted: boolean | undefined;
+  if (input.optionalCameraAccepted !== undefined) {
+    if (typeof input.optionalCameraAccepted !== "boolean") {
+      throw new SchemaValidationError("Validation failed.", [
+        'Expected boolean at "optionalCameraAccepted"',
+      ]);
+    }
+    optionalCameraAccepted = input.optionalCameraAccepted;
+  }
+
+  return {
+    identityAssertion: input.identityAssertion.trim(),
+    handle: input.handle.trim().toLowerCase(),
+    platform,
+    identityKey,
+    ageConfirmed18Plus,
+    termsAccepted,
+    privacyAccepted,
+    termsVersion,
+    privacyVersion,
+    ...(deviceId !== undefined ? { deviceId } : {}),
+    ...(nonce !== undefined ? { nonce } : {}),
+    ...(optionalCameraAccepted !== undefined ? { optionalCameraAccepted } : {}),
+  };
+}
+
+const REFRESH_SESSION_KEYS = new Set(["refreshToken"]);
+
+export function parseRefreshSessionDTO(input: unknown): RefreshSessionDTO {
+  assertPlainObject(input, "refreshSession");
+  assertMaxEnvelopeSize(input, MAX_REQUEST_BODY_BYTES);
+  rejectUnknownKeys(input, REFRESH_SESSION_KEYS);
+
+  if (typeof input.refreshToken !== "string" || !OPAQUE_TOKEN_REGEX.test(input.refreshToken)) {
+    throw new SchemaValidationError("Validation failed.", [
+      'Invalid opaque token at "refreshToken"',
+    ]);
+  }
+
+  return { refreshToken: input.refreshToken };
+}
+
+const LOGOUT_SESSION_KEYS = new Set(["refreshToken", "revokeAllDevices"]);
+
+export function parseLogoutSessionDTO(input: unknown): LogoutSessionDTO {
+  if (input === undefined || input === null) {
+    return {};
+  }
+  assertPlainObject(input, "logoutSession");
+  assertMaxEnvelopeSize(input, MAX_REQUEST_BODY_BYTES);
+  rejectUnknownKeys(input, LOGOUT_SESSION_KEYS);
+
+  const out: LogoutSessionDTO = {};
+  if (input.refreshToken !== undefined) {
+    if (typeof input.refreshToken !== "string" || !OPAQUE_TOKEN_REGEX.test(input.refreshToken)) {
+      throw new SchemaValidationError("Validation failed.", [
+        'Invalid opaque token at "refreshToken"',
+      ]);
+    }
+    out.refreshToken = input.refreshToken;
+  }
+  if (input.revokeAllDevices !== undefined) {
+    if (typeof input.revokeAllDevices !== "boolean") {
+      throw new SchemaValidationError("Validation failed.", [
+        'Expected boolean at "revokeAllDevices"',
+      ]);
+    }
+    out.revokeAllDevices = input.revokeAllDevices;
+  }
+  return out;
 }

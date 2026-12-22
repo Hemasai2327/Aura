@@ -1,6 +1,7 @@
-import { Controller, Headers, Param, Post, NotFoundException, BadRequestException } from "@nestjs/common";
+import { Controller, Param, Post, NotFoundException, BadRequestException } from "@nestjs/common";
 import { createHash, randomBytes } from "crypto";
 import { parseInviteTokenParam } from "@aura/contracts";
+import { CurrentPrincipal, type Principal } from "../auth/principal";
 import { SchemaValidationPipe } from "../common/schema-validation.pipe";
 import { PrismaService } from "../prisma.service";
 
@@ -9,7 +10,8 @@ export class InvitesController {
   constructor(private readonly prisma: PrismaService) {}
 
   @Post()
-  async createInvite(@Headers("x-aura-user-id") inviterId: string) {
+  async createInvite(@CurrentPrincipal() principal: Principal) {
+    const inviterId = principal.userId;
     const rawToken = randomBytes(18).toString("base64url");
     const tokenHash = createHash("sha256").update(rawToken).digest("hex");
     const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
@@ -26,9 +28,10 @@ export class InvitesController {
 
   @Post(":token/redeem")
   async redeemInvite(
-    @Headers("x-aura-user-id") redeemerId: string,
+    @CurrentPrincipal() principal: Principal,
     @Param("token", new SchemaValidationPipe(parseInviteTokenParam)) rawToken: string
   ) {
+    const redeemerId = principal.userId;
     const tokenHash = createHash("sha256").update(rawToken).digest("hex");
     const invite = await this.prisma.inviteToken.findUnique({ where: { tokenHash } });
     if (!invite) throw new NotFoundException("Invite link not found.");

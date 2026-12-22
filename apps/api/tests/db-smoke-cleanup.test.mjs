@@ -130,6 +130,19 @@ test("runSmokeWithClient sends a valid UUID senderDeviceId", async () => {
     if (url.endsWith("/health")) {
       return { ok: true, status: 200, json: async () => ({ status: "ok" }) };
     }
+    if (url.endsWith("/auth/session") && method === "POST") {
+      return {
+        ok: true,
+        status: 201,
+        json: async () => ({
+          userId: "user-1",
+          deviceId: "11111111-1111-4111-8111-111111111111",
+          sessionId: "sess-1",
+          accessToken: "smoke_access_token_at_least_32_characters_long",
+          refreshToken: "smoke_refresh_token_at_least_32_characters_long",
+        }),
+      };
+    }
     if (url.endsWith("/invites") && method === "POST") {
       return {
         ok: true,

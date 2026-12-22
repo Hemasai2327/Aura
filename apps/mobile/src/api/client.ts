@@ -1,4 +1,6 @@
 import type {
+  AuthSessionResponse,
+  CreateSessionDTO,
   DecryptedMessagePayload,
   EncryptedMoodUpdateDTO,
   ReportAbuseDTO,
@@ -12,23 +14,30 @@ import {
 } from "../storage/localDb";
 import { getClientConfig } from "../config/env";
 
+function assertNotDemoMode(baseUrl?: string): void {
+  if (process.env.EXPO_PUBLIC_DEMO_MODE === "true") {
+    throw new Error("Demo builds must never connect to a live API.");
+  }
+  const config = getClientConfig();
+  if (config.demo || baseUrl?.trim() === "offline://demo") {
+    throw new Error("Demo builds must never connect to a live API.");
+  }
+}
+
 export class AuraApiClient {
   private readonly crypto = new AlphaEnvelopeAdapter();
   private readonly baseUrl: string;
 
   constructor(
-    private readonly userId: string,
     private readonly deviceId: string,
+    private readonly accessToken: string,
     baseUrl?: string
   ) {
-    if (process.env.EXPO_PUBLIC_DEMO_MODE === "true") {
-      throw new Error("Demo builds must never connect to a live API.");
+    assertNotDemoMode(baseUrl);
+    if (!accessToken || accessToken.trim().length < 32) {
+      throw new Error("Verified Bearer access token is required.");
     }
-    const config = getClientConfig();
-    if (config.demo) {
-      throw new Error("Demo builds must never connect to a live API.");
-    }
-    this.baseUrl = baseUrl ?? config.apiBaseUrl;
+    this.baseUrl = baseUrl ?? getClientConfig().apiBaseUrl;
   }
 
   private async request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -36,7 +45,7 @@ export class AuraApiClient {
       ...init,
       headers: {
         "content-type": "application/json",
-        "x-aura-user-id": this.userId,
+        authorization: `Bearer ${this.accessToken}`,
         ...(init?.headers ?? {}),
       },
     });
@@ -126,38 +135,48 @@ export class AuraApiClient {
     return this.request("/invites", { method: "POST" });
   }
 
-  static async register(
+  static async createSession(
     baseUrl: string,
-    payload: {
-      handle: string;
-      emailHash: string;
-      ageConfirmed18Plus: boolean;
-      platform: "ios" | "android" | "web";
-      identityKey: string;
-    }
-  ): Promise<{ userId: string; deviceId: string; handle: string; identityKey: string }> {
-    if (process.env.EXPO_PUBLIC_DEMO_MODE === "true") {
-      throw new Error("Demo builds must never connect to a live API.");
-    }
-    const config = getClientConfig();
-    if (config.demo || baseUrl.trim() === "offline://demo") {
-      throw new Error("Demo builds must never connect to a live API.");
-    }
+    payload: CreateSessionDTO
+  ): Promise<AuthSessionResponse> {
+    assertNotDemoMode(baseUrl);
 
-    const res = await fetch(`${baseUrl}/auth/register`, {
+    const res = await fetch(`${baseUrl}/auth/session`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(payload),
     });
     if (!res.ok) {
-      throw new Error(`AURA Register ${res.status}: ${await res.text()}`);
+      throw new Error(`AURA Auth ${res.status}: ${await res.text()}`);
     }
-    return (await res.json()) as {
-      userId: string;
-      deviceId: string;
-      handle: string;
-      identityKey: string;
-    };
+    return (await res.json()) as AuthSessionResponse;
+  }
+
+  static async refreshSession(
+    baseUrl: string,
+    refreshToken: string
+  ): Promise<Omit<AuthSessionResponse, "handle" | "identityKey">> {
+    assertNotDemoMode(baseUrl);
+
+    const res = await fetch(`${baseUrl}/auth/refresh`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ refreshToken }),
+    });
+    if (!res.ok) {
+      throw new Error(`AURA Refresh ${res.status}: ${await res.text()}`);
+    }
+    return (await res.json()) as Omit<AuthSessionResponse, "handle" | "identityKey">;
+  }
+
+  logout(refreshToken?: string, revokeAllDevices = false): Promise<{ status: "logged_out" }> {
+    return this.request("/auth/logout", {
+      method: "POST",
+      body: JSON.stringify({
+        ...(refreshToken ? { refreshToken } : {}),
+        ...(revokeAllDevices ? { revokeAllDevices: true } : {}),
+      }),
+    });
   }
 
   async getPeerIdentityKey(peerUserId: string): Promise<string | null> {

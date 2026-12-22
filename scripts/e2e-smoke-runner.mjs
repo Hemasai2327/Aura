@@ -7,12 +7,12 @@ import {
   generateAlphaDeviceKeypair,
 } from "../packages/crypto/dist/index.js";
 
-async function apiRequest(fetchImpl, apiBase, path, userId, expectedStatus, options = {}) {
+async function apiRequest(fetchImpl, apiBase, path, accessToken, expectedStatus, options = {}) {
   const res = await fetchImpl(`${apiBase}${path}`, {
     ...options,
     headers: {
       "content-type": "application/json",
-      "x-aura-user-id": userId,
+      ...(accessToken ? { authorization: `Bearer ${accessToken}` } : {}),
       ...(options.headers ?? {}),
     },
   });
@@ -140,19 +140,54 @@ export async function runSmokeWithClient({
     });
     createdUserIds.push(smokeB.id);
 
-    const health = await apiRequest(fetchImpl, apiBase, "/health", smokeA.id, 200);
+    const health = await apiRequest(fetchImpl, apiBase, "/health", null, 200);
     assert.equal(health.status, "ok");
 
-    // 1. Invite flow
-    const { inviteUrl } = await apiRequest(fetchImpl, apiBase, "/invites", smokeA.id, 201, {
+    const peerKeys = await generateAlphaDeviceKeypair();
+    const smokeSessionA = await apiRequest(fetchImpl, apiBase, "/auth/session", null, 201, {
       method: "POST",
+      body: JSON.stringify({
+        identityAssertion: `smoke-assertion-a-${suffix}`,
+        handle: `smoke_a_${suffix}`,
+        platform: "android",
+        identityKey: peerKeys.publicKeyB64,
+        ageConfirmed18Plus: true,
+        termsAccepted: true,
+        privacyAccepted: true,
+        termsVersion: "v1.0",
+        privacyVersion: "v1.0",
+      }),
     });
+    const smokeSessionB = await apiRequest(fetchImpl, apiBase, "/auth/session", null, 201, {
+      method: "POST",
+      body: JSON.stringify({
+        identityAssertion: `smoke-assertion-b-${suffix}`,
+        handle: `smoke_b_${suffix}`,
+        platform: "android",
+        identityKey: peerKeys.publicKeyB64,
+        ageConfirmed18Plus: true,
+        termsAccepted: true,
+        privacyAccepted: true,
+        termsVersion: "v1.0",
+        privacyVersion: "v1.0",
+      }),
+    });
+
+    // 1. Invite flow
+    const { inviteUrl } = await apiRequest(
+      fetchImpl,
+      apiBase,
+      "/invites",
+      smokeSessionA.accessToken,
+      201,
+      { method: "POST" }
+    );
     const token = inviteUrl.split("/").pop();
     const { conversationId } = await apiRequest(
       fetchImpl,
       apiBase,
       `/invites/${token}/redeem`,
-      smokeB.id,
+      smokeSessionB.accessToken,
       201,
       { method: "POST" }
     );
@@ -165,7 +200,6 @@ export async function runSmokeWithClient({
     }
 
     // 3. Client-side envelope encrypt + idempotent send
-    const peerKeys = await generateAlphaDeviceKeypair();
     const adapter = new AlphaEnvelopeAdapter();
     const clientMsgId = randomUUID();
     const senderDeviceId = randomUUID();
@@ -183,11 +217,11 @@ export async function runSmokeWithClient({
       }
     );
 
-    const sent1 = await apiRequest(fetchImpl, apiBase, "/messages", smokeB.id, 201, {
+    const sent1 = await apiRequest(fetchImpl, apiBase, "/messages", smokeSessionB.accessToken, 201, {
       method: "POST",
       body: JSON.stringify(envelope),
     });
-    const sent2 = await apiRequest(fetchImpl, apiBase, "/messages", smokeB.id, 201, {
+    const sent2 = await apiRequest(fetchImpl, apiBase, "/messages", smokeSessionB.accessToken, 201, {
       method: "POST",
       body: JSON.stringify(envelope),
     });
@@ -199,7 +233,7 @@ export async function runSmokeWithClient({
       fetchImpl,
       apiBase,
       `/messages/sync?conversationId=${conversationId}&afterSeq=0`,
-      smokeA.id,
+      smokeSessionA.accessToken,
       200
     );
     assert.equal(synced.length, 1);
@@ -212,10 +246,10 @@ export async function runSmokeWithClient({
     assert.equal(lockDisplay.body, "Synthetic smoke check.");
 
     // 5. Account deletion via API
-    const delA = await apiRequest(fetchImpl, apiBase, "/account", smokeA.id, 200, {
+    const delA = await apiRequest(fetchImpl, apiBase, "/account", smokeSessionA.accessToken, 200, {
       method: "DELETE",
     });
-    const delB = await apiRequest(fetchImpl, apiBase, "/account", smokeB.id, 200, {
+    const delB = await apiRequest(fetchImpl, apiBase, "/account", smokeSessionB.accessToken, 200, {
       method: "DELETE",
     });
     assert.equal(delA.status, "deleted");

@@ -7,6 +7,7 @@ export interface ReleaseGateEnv {
   AURA_CRYPTO_MODE?: string;
   AURA_ALPHA_CRYPTO_MODE?: string;
   AURA_AUTH_MODE?: string;
+  AURA_IDENTITY_VERIFIER?: string;
   AURA_ALLOW_DEV_AUTH?: string;
   AURA_DEMO_MODE?: string;
   EXPO_PUBLIC_DEMO_MODE?: string;
@@ -43,6 +44,18 @@ export function assertProductionReleaseGate(env: ReleaseGateEnv = process.env): 
 
   const nodeEnv = env.NODE_ENV?.trim();
   const auraEnv = env.AURA_ENV?.trim();
+  const identityVerifier = env.AURA_IDENTITY_VERIFIER?.trim();
+
+  if (
+    (auraEnv === "staging" || auraEnv === "production" || nodeEnv === "production") &&
+    identityVerifier &&
+    identityVerifier !== "oidc-jwks"
+  ) {
+    throw new Error(
+      `Release gate failure: identity verifier ("${identityVerifier}") is forbidden in staging/production; only oidc-jwks is allowed.`
+    );
+  }
+
   if (nodeEnv !== "production" && auraEnv !== "production") {
     return;
   }
