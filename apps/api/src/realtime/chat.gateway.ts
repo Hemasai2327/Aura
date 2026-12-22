@@ -13,21 +13,21 @@ import {
   parseSocketTypingPayload,
   SchemaValidationError,
 } from "@aura/contracts";
+import { isSocketOriginAllowed } from "../config/env";
 import { MessagesService } from "../messages/messages.service";
 import { PrismaService } from "../prisma.service";
 
-function parseCorsOriginEnv(): string[] | boolean {
-  const raw = process.env.CORS_ORIGIN?.trim();
-  if (!raw) {
-    return process.env.NODE_ENV === "production" ? false : true;
-  }
-  return raw
-    .split(",")
-    .map((o) => o.trim())
-    .filter(Boolean);
-}
-
-@WebSocketGateway({ cors: { origin: parseCorsOriginEnv() } })
+@WebSocketGateway({
+  cors: {
+    origin: (origin: string | undefined, callback: (err: Error | null, allow?: boolean) => void) => {
+      if (isSocketOriginAllowed(origin, process.env)) {
+        callback(null, true);
+      } else {
+        callback(new Error("Origin not allowed by CORS."), false);
+      }
+    },
+  },
+})
 export class ChatGateway implements OnGatewayConnection {
   @WebSocketServer()
   server!: Server;

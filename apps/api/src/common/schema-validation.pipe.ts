@@ -86,6 +86,34 @@ export class SanitizedExceptionFilter implements ExceptionFilter {
       return;
     }
 
+    if (typeof exception === "object" && exception !== null) {
+      const errRecord = exception as Record<string, unknown>;
+      const rawStatus =
+        typeof errRecord.status === "number"
+          ? errRecord.status
+          : typeof errRecord.statusCode === "number"
+            ? errRecord.statusCode
+            : undefined;
+
+      if (rawStatus === 413 || errRecord.type === "entity.too.large") {
+        response.status(HttpStatus.PAYLOAD_TOO_LARGE).json({
+          statusCode: HttpStatus.PAYLOAD_TOO_LARGE,
+          error: "Payload Too Large",
+          message: "Request body exceeds maximum allowed size.",
+        });
+        return;
+      }
+
+      if (rawStatus === 400 || errRecord.type === "entity.parse.failed") {
+        response.status(HttpStatus.BAD_REQUEST).json({
+          statusCode: HttpStatus.BAD_REQUEST,
+          error: "Bad Request",
+          message: "Malformed request payload.",
+        });
+        return;
+      }
+    }
+
     // Never expose internal error messages or stack traces
     response.status(HttpStatus.INTERNAL_SERVER_ERROR).json({
       statusCode: HttpStatus.INTERNAL_SERVER_ERROR,

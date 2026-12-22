@@ -159,6 +159,26 @@ function parseSecret(
   return trimmed;
 }
 
+export function resolveCorsOrigins(raw: NodeJS.ProcessEnv = process.env): string[] {
+  const env = parseDeploymentEnv(raw);
+  return parseCorsOrigins(raw.CORS_ORIGIN, env);
+}
+
+export function isSocketOriginAllowed(
+  origin: string | undefined,
+  raw: NodeJS.ProcessEnv = process.env
+): boolean {
+  if (!origin) {
+    return true;
+  }
+  try {
+    const allowed = resolveCorsOrigins(raw);
+    return allowed.includes(origin);
+  } catch {
+    return false;
+  }
+}
+
 export function parseServerEnv(raw: NodeJS.ProcessEnv = process.env): ServerConfig {
   const env = parseDeploymentEnv(raw);
   const isDevLike = env === "development" || env === "test";

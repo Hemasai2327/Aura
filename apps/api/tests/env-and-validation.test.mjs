@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parseServerEnv } from "../dist/config/env.js";
-import { SchemaValidationPipe } from "../dist/common/schema-validation.pipe.js";
+import { parseServerEnv, isSocketOriginAllowed } from "../dist/config/env.js";
+import { SanitizedExceptionFilter, SchemaValidationPipe } from "../dist/common/schema-validation.pipe.js";
 import { parseEnvelope, parseRegisterDTO } from "@aura/contracts";
 import { BadRequestException, PayloadTooLargeException } from "@nestjs/common";
 
@@ -116,5 +116,81 @@ test("SchemaValidationPipe maps invalid age string to 400 and excessive envelope
         createdAtClient: "2026-01-01T00:00:00.000Z",
       }),
     (err) => err instanceof PayloadTooLargeException
+  );
+});
+
+test("SanitizedExceptionFilter maps Express body-parser 413 and 400 errors without leaking body", () => {
+  const filter = new SanitizedExceptionFilter();
+  const makeHost = () => {
+    const captured = { status: 0, body: null };
+    const host = {
+      switchToHttp: () => ({
+        getResponse: () => ({
+          status: (code) => {
+            captured.status = code;
+            return {
+              json: (payload) => {
+                captured.body = payload;
+              },
+            };
+          },
+        }),
+      }),
+    };
+    return { host, captured };
+  };
+
+  // Express body-parser PayloadTooLargeError (status 413)
+  const payloadTooLargeErr = Object.assign(new Error("request entity too large"), {
+    status: 413,
+    statusCode: 413,
+    type: "entity.too.large",
+  });
+  const res413 = makeHost();
+  filter.catch(payloadTooLargeErr, res413.host);
+  assert.equal(res413.captured.status, 413);
+  assert.equal(res413.captured.body.statusCode, 413);
+  assert.equal(res413.captured.body.error, "Payload Too Large");
+
+  // Express body-parser SyntaxError on malformed JSON (status 400)
+  const malformedJsonErr = Object.assign(
+    new SyntaxError('Unexpected token x in JSON at position 2: {"secret":"leak"}'),
+    {
+      status: 400,
+      statusCode: 400,
+      type: "entity.parse.failed",
+    }
+  );
+  const res400 = makeHost();
+  filter.catch(malformedJsonErr, res400.host);
+  assert.equal(res400.captured.status, 400);
+  assert.equal(res400.captured.body.statusCode, 400);
+  assert.equal(res400.captured.body.error, "Bad Request");
+  assert.equal(JSON.stringify(res400.captured.body).includes("secret"), false);
+});
+
+test("isSocketOriginAllowed respects AURA_ENV=staging and CORS_ORIGIN", () => {
+  // Staging with missing CORS_ORIGIN must fail closed for browser origins
+  assert.equal(
+    isSocketOriginAllowed("https://evil.example", { AURA_ENV: "staging", NODE_ENV: "development" }),
+    false
+  );
+
+  // Staging with explicit CORS_ORIGIN allows only configured origins
+  assert.equal(
+    isSocketOriginAllowed("https://staging.aura.example", {
+      AURA_ENV: "staging",
+      NODE_ENV: "development",
+      CORS_ORIGIN: "https://staging.aura.example",
+    }),
+    true
+  );
+  assert.equal(
+    isSocketOriginAllowed("https://evil.example", {
+      AURA_ENV: "staging",
+      NODE_ENV: "development",
+      CORS_ORIGIN: "https://staging.aura.example",
+    }),
+    false
   );
 });
