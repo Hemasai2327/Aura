@@ -1,0 +1,112 @@
+"""
+AURA Situation-Aware Facial Expression Trainer (OpenCV + MediaPipe + ONNX)
+
+Captures ephemeral 52-blendshape vectors via OpenCV + MediaPipe FaceLandmarker
+(never saving raw camera frames), conditions them on a SituationContext
+(casual, busy_work, late_night, playful), and exports a lightweight ONNX model
+for on-device inference.
+"""
+
+import argparse
+import json
+from pathlib import Path
+from typing import List, Tuple
+
+import cv2
+import numpy as np
+from sklearn.neural_network import MLPClassifier
+from sklearn.model_selection import train_test_split
+from sklearn.metrics import classification_report
+
+SITUATIONS = ["casual", "busy_work", "late_night", "playful"]
+INTENTS = ["agreeing", "calm", "busy", "reassuring", "joking"]
+
+
+def encode_situation(situation: str) -> List[float]:
+    return [1.0 if s == situation else 0.0 for s in SITUATIONS]
+
+
+def capture_samples_opencv(
+    landmarker,
+    situation: str,
+    intent: str,
+    num_samples: int = 60,
+) -> List[dict]:
+    """Capture blendshape vectors using OpenCV without persisting raw frames."""
+    cap = cv2.VideoCapture(0)
+    if not cap.isOpened():
+        raise RuntimeError("Could not open webcam via OpenCV.")
+
+    samples: List[dict] = []
+    print(f"Capturing {num_samples} samples for situation={situation}, intent={intent}. Press 'q' to stop.")
+
+    try:
+        while len(samples) < num_samples:
+            ok, frame = cap.read()
+            if not ok:
+                continue
+
+            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            import mediapipe as mp  # lazy import for headless training mode
+
+            mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
+            result = landmarker.detect(mp_image)
+
+            if result.face_blendshapes:
+                scores = [float(c.score) for c in result.face_blendshapes[0]]
+                samples.append({"blendshapes": scores, "situation": situation, "intent": intent})
+
+            cv2.putText(
+                frame,
+                f"{situation} -> {intent} ({len(samples)}/{num_samples})",
+                (16, 36),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.8,
+                (140, 242, 189),
+                2,
+            )
+            cv2.imshow("AURA Calibration (frames discarded)", frame)
+            if cv2.waitKey(1) & 0xFF == ord("q"):
+                break
+    finally:
+        cap.release()
+        cv2.destroyAllWindows()
+
+    return samples
+
+
+def build_features(records: List[dict]) -> Tuple[np.ndarray, np.ndarray]:
+    x_rows, y_rows = [], []
+    for rec in records:
+        vec = list(rec["blendshapes"]) + encode_situation(rec["situation"])
+        x_rows.append(vec)
+        y_rows.append(INTENTS.index(rec["intent"]))
+    return np.array(x_rows, dtype=np.float32), np.array(y_rows, dtype=np.int64)
+
+
+def train_and_export(dataset_path: Path, onnx_out: Path) -> None:
+    records = [json.loads(line) for line in dataset_path.read_text().splitlines() if line.strip()]
+    x, y = build_features(records)
+    x_train, x_val, y_train, y_val = train_test_split(x, y, test_size=0.2, random_state=42, stratify=y)
+
+    clf = MLPClassifier(hidden_layer_sizes=(64, 32), max_iter=400, random_state=42)
+    clf.fit(x_train, y_train)
+    preds = clf.predict(x_val)
+    print(classification_report(y_val, preds, target_names=INTENTS, zero_division=0))
+
+    from skl2onnx import convert_sklearn
+    from skl2onnx.common.data_types import FloatTensorType
+
+    initial_type = [("features", FloatTensorType([None, x.shape[1]]))]
+    onnx_model = convert_sklearn(clf, initial_types=initial_type)
+    onnx_out.write_bytes(onnx_model.SerializeToString())
+    print(f"Exported ONNX model to {onnx_out} ({onnx_out.stat().st_size} bytes)")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Train AURA situation-aware expression mapper.")
+    parser.add_argument("--dataset", type=Path, required=True, help="JSONL file of blendshapes + situation + intent")
+    parser.add_argument("--out", type=Path, default=Path("situation_expression_mapper.onnx"))
+    args = parser.parse_args()
+    train_and_export(args.dataset, args.out)
+

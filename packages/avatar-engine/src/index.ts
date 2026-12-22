@@ -80,33 +80,129 @@ export interface FrameEvaluation {
   smoothedBlendshapes: Record<string, number>;
 }
 
-export interface MappedExpression {
-  preset: RivePresetExpression;
-  suggestedIntent: "agreeing" | "calm" | "busy" | "reassuring";
-  suggestedMood: "Available to chat" | "A little busy" | "Need quiet space" | "Feeling calm";
+export type AvatarCharacterId = "luna" | "kai" | "milo" | "nova";
+
+export type SituationContext = "casual" | "busy_work" | "late_night" | "playful";
+
+export interface AvatarCustomization {
+  characterId: AvatarCharacterId;
+  primaryColor: string;
+  accentColor: string;
+  hasGlasses: boolean;
 }
 
+export const DEFAULT_CHARACTERS: Record<AvatarCharacterId, AvatarCustomization & { name: string; tagline: string }> = {
+  luna: {
+    characterId: "luna",
+    name: "Luna",
+    tagline: "Cosmic Violet",
+    primaryColor: "#7353EB",
+    accentColor: "#B9A6FF",
+    hasGlasses: false,
+  },
+  kai: {
+    characterId: "kai",
+    name: "Kai",
+    tagline: "Mint Spirit",
+    primaryColor: "#2F8F6B",
+    accentColor: "#8CF2BD",
+    hasGlasses: true,
+  },
+  milo: {
+    characterId: "milo",
+    name: "Milo",
+    tagline: "Warm Amber",
+    primaryColor: "#D97736",
+    accentColor: "#FCD34D",
+    hasGlasses: false,
+  },
+  nova: {
+    characterId: "nova",
+    name: "Nova",
+    tagline: "Neon Cyber",
+    primaryColor: "#0EA5E9",
+    accentColor: "#67E8F9",
+    hasGlasses: true,
+  },
+};
+
+export interface AvatarRigState {
+  smile: number;
+  browFurrow: number;
+  blink: number;
+  mouthOpen: number;
+}
+
+export interface PersonalBaseline {
+  smileOffset: number;
+  browOffset: number;
+  blinkOffset: number;
+}
+
+export interface MappedExpression {
+  preset: RivePresetExpression;
+  suggestedIntent: "agreeing" | "calm" | "busy" | "reassuring" | "joking";
+  suggestedMood: "Available to chat" | "A little busy" | "Need quiet space" | "Feeling calm";
+  situation: SituationContext;
+  rig: AvatarRigState;
+}
+
+const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
+
 /**
- * Maps smoothed MediaPipe facial movement blendshapes to an avatar preset and
- * optional intent/mood suggestion (movement-based, never a psychological diagnosis).
+ * Maps smoothed MediaPipe facial movement blendshapes + situation context + personal baseline
+ * to an animated character rig and optional intent/mood suggestion (movement-based, never a diagnosis).
  */
 export function mapBlendshapesToExpression(
-  smoothed: Record<string, number>
+  smoothed: Record<string, number>,
+  situation: SituationContext = "casual",
+  baseline: PersonalBaseline = { smileOffset: 0, browOffset: 0, blinkOffset: 0 }
 ): MappedExpression {
-  const smile = ((smoothed["mouthSmileLeft"] ?? 0) + (smoothed["mouthSmileRight"] ?? 0)) / 2;
-  const browDown = ((smoothed["browDownLeft"] ?? 0) + (smoothed["browDownRight"] ?? 0)) / 2;
-  const eyeBlink = ((smoothed["eyeBlinkLeft"] ?? 0) + (smoothed["eyeBlinkRight"] ?? 0)) / 2;
+  const rawSmile = ((smoothed["mouthSmileLeft"] ?? 0) + (smoothed["mouthSmileRight"] ?? 0)) / 2;
+  const rawBrow = ((smoothed["browDownLeft"] ?? 0) + (smoothed["browDownRight"] ?? 0)) / 2;
+  const rawBlink = ((smoothed["eyeBlinkLeft"] ?? 0) + (smoothed["eyeBlinkRight"] ?? 0)) / 2;
+  const mouthOpen = clamp01(smoothed["jawOpen"] ?? 0);
 
-  if (smile > 0.32) {
-    return { preset: "smile", suggestedIntent: "agreeing", suggestedMood: "Available to chat" };
+  const smile = clamp01(rawSmile - baseline.smileOffset);
+  const browFurrow = clamp01(rawBrow - baseline.browOffset);
+  const blink = clamp01(rawBlink - baseline.blinkOffset);
+
+  const rig: AvatarRigState = { smile, browFurrow, blink, mouthOpen };
+
+  if (smile > 0.30) {
+    return {
+      preset: "smile",
+      suggestedIntent: situation === "playful" ? "joking" : "agreeing",
+      suggestedMood: "Available to chat",
+      situation,
+      rig,
+    };
   }
-  if (browDown > 0.32) {
-    return { preset: "thinking", suggestedIntent: "busy", suggestedMood: "A little busy" };
+  if (browFurrow > 0.28) {
+    return {
+      preset: "thinking",
+      suggestedIntent: situation === "busy_work" ? "busy" : "reassuring",
+      suggestedMood: situation === "late_night" ? "Need quiet space" : "A little busy",
+      situation,
+      rig,
+    };
   }
-  if (eyeBlink > 0.45) {
-    return { preset: "sleepy", suggestedIntent: "calm", suggestedMood: "Need quiet space" };
+  if (blink > 0.42) {
+    return {
+      preset: "sleepy",
+      suggestedIntent: "calm",
+      suggestedMood: situation === "late_night" ? "Need quiet space" : "Feeling calm",
+      situation,
+      rig,
+    };
   }
-  return { preset: "neutral", suggestedIntent: "calm", suggestedMood: "Feeling calm" };
+  return {
+    preset: "neutral",
+    suggestedIntent: situation === "busy_work" ? "busy" : "calm",
+    suggestedMood: situation === "busy_work" ? "A little busy" : "Feeling calm",
+    situation,
+    rig,
+  };
 }
 
 /**
