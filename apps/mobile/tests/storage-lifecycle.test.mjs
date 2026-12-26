@@ -401,3 +401,49 @@ test("web authenticated mode refuses plaintext localStorage fallback", async () 
     globalThis.localStorage = prevLocalStorage;
   }
 });
+
+test("securePrefs does not fall back to legacy global keys when activeUserId is set", async () => {
+  const h = loadNativeHarness();
+
+  // Seed legacy global keys belonging to Alice
+  await h.fakeSecure.module.setItemAsync("aura.auth.session", JSON.stringify(ALICE_SESSION));
+  await h.fakeSecure.module.setItemAsync("aura.auth.session_tokens", JSON.stringify(ALICE_TOKENS));
+  await h.fakeSecure.module.setItemAsync("aura.crypto.device_private_key", "alice-legacy-priv-b64");
+
+  // Set activeUserId to Bob, whose account-scoped keys are absent
+  await h.fakeSecure.module.setItemAsync("aura.auth.active_user_id", BOB_SESSION.userId);
+
+  assert.equal(await h.securePrefs.getStoredSession(), null);
+  assert.equal(await h.securePrefs.getSessionTokens(), null);
+  assert.equal(await h.securePrefs.getPrivateKeyB64(), null);
+});
+
+test("activateSession rolls back device identity when saveSessionTokens fails", async () => {
+  const h = loadNativeHarness();
+  let clearCalls = [];
+  const prefs = {
+    ...h.securePrefs,
+    saveSessionTokens: async () => {
+      throw new Error("Token persistence failed");
+    },
+    clearAccountSecrets: async (userId) => {
+      clearCalls.push(userId);
+      return h.securePrefs.clearAccountSecrets(userId);
+    },
+  };
+
+  const store = h.createSessionStore({ prefs, db: h.localDb });
+  await assert.rejects(
+    () => store.activateSession(ALICE_SESSION, ALICE_TOKENS, "alice-priv-b64"),
+    /Token persistence failed/i
+  );
+
+  assert.deepEqual(clearCalls, [ALICE_SESSION.userId]);
+  assert.equal(store.canSendWithLocalKeys(), false);
+
+  const restored = await store.restoreSession();
+  assert.equal(restored.status, "unauthenticated");
+  assert.equal(restored.session, null);
+  assert.equal(await h.securePrefs.getStoredSession(), null);
+  assert.equal(await h.securePrefs.getPrivateKeyB64(), null);
+});

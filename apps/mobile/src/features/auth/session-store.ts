@@ -182,10 +182,19 @@ export function createSessionStore(deps: SessionStoreDeps): SessionStore {
         resetInMemoryState();
       }
 
+      let identitySaved = false;
       try {
         await deps.prefs.saveDeviceIdentity(session, privateKeyB64);
+        identitySaved = true;
         await deps.prefs.saveSessionTokens(tokens, session.userId);
       } catch (err) {
+        if (identitySaved) {
+          try {
+            await deps.prefs.clearAccountSecrets(session.userId);
+          } catch {
+            // Preserve the original persistence error.
+          }
+        }
         resetInMemoryState();
         keyPersistenceError =
           err instanceof Error ? err.message : "Secure key persistence failed.";

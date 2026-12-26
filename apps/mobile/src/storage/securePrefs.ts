@@ -72,9 +72,7 @@ export async function getStoredSession(): Promise<StoredSession | null> {
   const activeUserId = await getActiveUserId();
   if (activeUserId) {
     const scoped = await SecureStore.getItemAsync(accountKey(activeUserId, "session"));
-    if (scoped) {
-      return JSON.parse(scoped) as StoredSession;
-    }
+    return scoped ? (JSON.parse(scoped) as StoredSession) : null;
   }
   const raw = await SecureStore.getItemAsync(SESSION_STORE);
   return raw ? (JSON.parse(raw) as StoredSession) : null;
@@ -85,9 +83,7 @@ export async function getSessionTokens(): Promise<StoredSessionTokens | null> {
   const activeUserId = await getActiveUserId();
   if (activeUserId) {
     const scoped = await SecureStore.getItemAsync(accountKey(activeUserId, "tokens"));
-    if (scoped) {
-      return JSON.parse(scoped) as StoredSessionTokens;
-    }
+    return scoped ? (JSON.parse(scoped) as StoredSessionTokens) : null;
   }
   const raw = await SecureStore.getItemAsync(SESSION_TOKENS_STORE);
   return raw ? (JSON.parse(raw) as StoredSessionTokens) : null;
@@ -154,10 +150,7 @@ export async function getPrivateKeyB64(): Promise<string | null> {
   await assertSecureStoreAvailable();
   const activeUserId = await getActiveUserId();
   if (activeUserId) {
-    const scoped = await SecureStore.getItemAsync(accountKey(activeUserId, "private_key"));
-    if (scoped !== null) {
-      return scoped;
-    }
+    return SecureStore.getItemAsync(accountKey(activeUserId, "private_key"));
   }
   return SecureStore.getItemAsync(PRIVATE_KEY_STORE);
 }
