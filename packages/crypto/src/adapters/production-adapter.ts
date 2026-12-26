@@ -263,10 +263,8 @@ export class ProductionCryptoAdapter {
       throw new Error("At least one active recipient device bundle is required.");
     }
 
-    const plaintext = new TextEncoder().encode(JSON.stringify(payload));
-    const envelopes: DeviceEnvelope[] = [];
-    const createdAtClient = new Date().toISOString();
-
+    const pendingPins = new Map<string, string>();
+    // Pre-validate every recipient bundle before encrypting or mutating pinned keys.
     for (const recipient of recipients) {
       assertNonEmpty(recipient.userId, "recipient.userId");
       assertNonEmpty(recipient.deviceId, "recipient.deviceId");
@@ -286,6 +284,22 @@ export class ProductionCryptoAdapter {
         );
       }
 
+      const pendingIdentityKey = pendingPins.get(pinKey);
+      if (pendingIdentityKey !== undefined && pendingIdentityKey !== recipient.identityKeyB64) {
+        throw new Error(
+          `Conflicting duplicate recipient identity keys provided for "${pinKey}".`
+        );
+      }
+      if (pinnedIdentityKey === undefined && pendingIdentityKey === undefined) {
+        pendingPins.set(pinKey, recipient.identityKeyB64);
+      }
+    }
+
+    const plaintext = new TextEncoder().encode(JSON.stringify(payload));
+    const envelopes: DeviceEnvelope[] = [];
+    const createdAtClient = new Date().toISOString();
+
+    for (const recipient of recipients) {
       const associatedDataB64 = buildEnvelopeAssociatedData({
         conversationId,
         clientMsgId: messageId,
@@ -329,10 +343,11 @@ export class ProductionCryptoAdapter {
 
       assertZeroPlaintextPayload(envelope as unknown as Record<string, unknown>);
       envelopes.push(envelope);
+    }
 
-      if (pinnedIdentityKey === undefined) {
-        this.pinnedRecipientIdentityKeys.set(pinKey, recipient.identityKeyB64);
-      }
+    // Commit new TOFU pins only after all per-device encryptions succeed.
+    for (const [pinKey, identityKeyB64] of pendingPins.entries()) {
+      this.pinnedRecipientIdentityKeys.set(pinKey, identityKeyB64);
     }
 
     return envelopes;

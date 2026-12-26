@@ -245,9 +245,45 @@ function createInMemoryPrisma() {
     },
 
     $transaction: async (fn) => {
-      return fn(api);
+      const txLocks = [];
+      const txApi = {
+        ...api,
+        conversation: {
+          ...api.conversation,
+          findMany: async (args) => {
+            await Promise.resolve();
+            return api.conversation.findMany(args);
+          },
+        },
+        $executeRaw: async (strings, ...values) => {
+          const sql = strings.join("?");
+          if (sql.includes("pg_advisory_xact_lock")) {
+            const key = values.join(":");
+            while (advisoryLocks.has(key)) {
+              await advisoryLocks.get(key);
+            }
+            let release;
+            const p = new Promise((res) => {
+              release = res;
+            });
+            advisoryLocks.set(key, p);
+            txLocks.push(() => {
+              advisoryLocks.delete(key);
+              release();
+            });
+          }
+          return 0;
+        },
+      };
+      try {
+        return await fn(txApi);
+      } finally {
+        for (const release of txLocks) release();
+      }
     },
   };
+
+  const advisoryLocks = new Map();
 
   function hydrateConversation(conv, include) {
     const out = { ...conv };
@@ -452,6 +488,26 @@ test("duplicate pair redemption returns existing conversation (one-active-pair p
 
   const second = await invites.createInvite(bob.principal);
   const res2 = await invites.redeemInvite(alice.principal, extractToken(second.inviteUrl));
+
+  assert.equal(res1.conversationId, res2.conversationId);
+  assert.equal(prisma.conversations.size, 1);
+});
+
+test("concurrent redemption of two different invites for the same pair creates one conversation", async () => {
+  const prisma = createInMemoryPrisma();
+  const alice = seedUser(prisma, "alice");
+  const bob = seedUser(prisma, "bob");
+  const rateLimit = new RateLimitService(new InMemoryRateLimitStore());
+  const devices = new DeviceService(prisma);
+  const invites = new InvitesController(prisma, devices, rateLimit);
+
+  const inviteFromAlice = await invites.createInvite(alice.principal);
+  const inviteFromBob = await invites.createInvite(bob.principal);
+
+  const [res1, res2] = await Promise.all([
+    invites.redeemInvite(bob.principal, extractToken(inviteFromAlice.inviteUrl)),
+    invites.redeemInvite(alice.principal, extractToken(inviteFromBob.inviteUrl)),
+  ]);
 
   assert.equal(res1.conversationId, res2.conversationId);
   assert.equal(prisma.conversations.size, 1);

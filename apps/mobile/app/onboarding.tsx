@@ -5,10 +5,12 @@ import { generateAlphaDeviceKeypair } from "@aura/crypto";
 import { AuraApiClient } from "../src/api/client";
 import { getClientConfig } from "../src/config/env";
 import {
+  clearAccountSecrets,
   saveDeviceIdentity,
   saveSessionTokens,
   updateStoredSession,
 } from "../src/storage/securePrefs";
+import { setActiveAccount } from "../src/storage/localDb";
 
 const CLIENT_CONFIG = getClientConfig();
 const API_BASE = CLIENT_CONFIG.apiBaseUrl;
@@ -70,22 +72,39 @@ export default function OnboardingScreen() {
         privacyVersion: PRIVACY_VERSION,
       });
 
-      await saveDeviceIdentity(
-        {
-          userId: session.userId,
-          deviceId: session.deviceId,
-          sessionId: session.sessionId,
-          handle: session.handle,
-          publicKeyB64: keys.publicKeyB64,
-        },
-        keys.privateKeyB64
-      );
-      await saveSessionTokens({
-        accessToken: session.accessToken,
-        refreshToken: session.refreshToken,
-        accessExpiresAt: session.accessExpiresAt,
-        refreshExpiresAt: session.refreshExpiresAt,
-      });
+      let identitySaved = false;
+      try {
+        await saveDeviceIdentity(
+          {
+            userId: session.userId,
+            deviceId: session.deviceId,
+            sessionId: session.sessionId,
+            handle: session.handle,
+            publicKeyB64: keys.publicKeyB64,
+          },
+          keys.privateKeyB64
+        );
+        identitySaved = true;
+        await saveSessionTokens(
+          {
+            accessToken: session.accessToken,
+            refreshToken: session.refreshToken,
+            accessExpiresAt: session.accessExpiresAt,
+            refreshExpiresAt: session.refreshExpiresAt,
+          },
+          session.userId
+        );
+      } catch (persistErr) {
+        if (identitySaved) {
+          try {
+            await clearAccountSecrets(session.userId);
+          } catch {
+            // Preserve the original persistence error.
+          }
+        }
+        throw persistErr;
+      }
+      setActiveAccount(session.userId);
 
       const client = new AuraApiClient(session.deviceId, session.accessToken, API_BASE);
       if (inviteToken.trim()) {

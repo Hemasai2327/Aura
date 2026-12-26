@@ -447,3 +447,74 @@ test("activateSession rolls back device identity when saveSessionTokens fails", 
   assert.equal(await h.securePrefs.getStoredSession(), null);
   assert.equal(await h.securePrefs.getPrivateKeyB64(), null);
 });
+
+test("saveDeviceIdentity rolls back all touched keys when ACTIVE_USER_ID_KEY write fails", async () => {
+  const h = loadNativeHarness();
+  const baseSet = h.fakeSecure.module.setItemAsync;
+  h.fakeSecure.module.setItemAsync = async (key, value) => {
+    if (key === "aura.auth.active_user_id") {
+      throw new Error("Simulated active_user_id write failure");
+    }
+    return baseSet(key, value);
+  };
+
+  await assert.rejects(
+    () => h.securePrefs.saveDeviceIdentity(ALICE_SESSION, "alice-priv-b64"),
+    /Simulated active_user_id write failure/i
+  );
+
+  // No partial scoped or legacy global keys may remain.
+  assert.equal(h.fakeSecure.data.size, 0);
+  assert.equal(await h.securePrefs.getStoredSession(), null);
+  assert.equal(await h.securePrefs.getPrivateKeyB64(), null);
+
+  // Also verify rollback preserves a previously active user's keys.
+  h.fakeSecure.module.setItemAsync = baseSet;
+  await h.securePrefs.saveDeviceIdentity(ALICE_SESSION, "alice-priv-b64");
+  const snapshotBefore = new Map(h.fakeSecure.data);
+
+  h.fakeSecure.module.setItemAsync = async (key, value) => {
+    if (key === "aura.auth.active_user_id") {
+      throw new Error("Simulated active_user_id write failure for bob");
+    }
+    return baseSet(key, value);
+  };
+
+  await assert.rejects(
+    () => h.securePrefs.saveDeviceIdentity(BOB_SESSION, "bob-priv-b64"),
+    /Simulated active_user_id write failure for bob/i
+  );
+
+  assert.deepEqual([...h.fakeSecure.data.entries()].sort(), [...snapshotBefore.entries()].sort());
+  assert.equal((await h.securePrefs.getStoredSession())?.userId, ALICE_SESSION.userId);
+  assert.equal(await h.securePrefs.getPrivateKeyB64(), "alice-priv-b64");
+});
+
+test("handleRevocation for another user does not poison the active user's session", async () => {
+  const h = loadNativeHarness();
+  const store = h.createSessionStore({ prefs: h.securePrefs, db: h.localDb });
+
+  await store.activateSession(ALICE_SESSION, ALICE_TOKENS, "alice-priv-b64");
+  const bobStore = await store.activateSession(BOB_SESSION, BOB_TOKENS, "bob-priv-b64");
+  await bobStore.saveLocalMessage({
+    id: "bob-msg-1",
+    conversationId: "conv-bob",
+    sender: "me",
+    text: "Bob stays signed in",
+    createdAt: 1000,
+  });
+
+  // Revoking Alice while Bob is active must not revoke Bob's session/tokens or block sending.
+  await store.handleRevocation(ALICE_SESSION.userId);
+
+  assert.equal(store.getActiveSession()?.userId, BOB_SESSION.userId);
+  assert.equal(store.canSendWithLocalKeys(), true);
+  assert.doesNotThrow(() => store.assertCanSendWithLocalKeys());
+  assert.equal(store.getKeyPersistenceError(), null);
+
+  // Restart/restore must still succeed cleanly for Bob.
+  const restored = await store.restoreSession();
+  assert.equal(restored.status, "restored");
+  assert.equal(restored.session.userId, BOB_SESSION.userId);
+  assert.equal(restored.canSendWithLocalKeys, true);
+});

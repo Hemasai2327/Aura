@@ -241,31 +241,42 @@ export function createSessionStore(deps: SessionStoreDeps): SessionStore {
         resetInMemoryState();
         return;
       }
+      const isTargetActive = !activeSession || activeSession.userId === targetUserId;
       await wipeAccount(targetUserId);
-      keyPersistenceError = null;
+      if (isTargetActive) {
+        keyPersistenceError = null;
+      }
     },
 
     async handleRevocation(userId?: string): Promise<void> {
+      const requestedUserId = userId?.trim();
       const storedSession = activeSession ?? (await deps.prefs.getStoredSession());
-      const storedTokens = await deps.prefs.getSessionTokens();
+      const targetUserId = requestedUserId || storedSession?.userId;
+      const isTargetActive = Boolean(
+        storedSession && (!targetUserId || storedSession.userId === targetUserId)
+      );
 
-      if (storedSession?.sessionId) {
-        revokedSessionIds.add(storedSession.sessionId);
-      }
-      if (storedTokens?.accessToken) {
-        revokedTokens.add(storedTokens.accessToken);
-      }
-      if (storedTokens?.refreshToken) {
-        revokedTokens.add(storedTokens.refreshToken);
+      if (isTargetActive && storedSession) {
+        const storedTokens = await deps.prefs.getSessionTokens();
+        if (storedSession.sessionId) {
+          revokedSessionIds.add(storedSession.sessionId);
+        }
+        if (storedTokens?.accessToken) {
+          revokedTokens.add(storedTokens.accessToken);
+        }
+        if (storedTokens?.refreshToken) {
+          revokedTokens.add(storedTokens.refreshToken);
+        }
       }
 
-      const targetUserId = userId?.trim() || storedSession?.userId;
       if (targetUserId) {
         await wipeAccount(targetUserId);
       } else {
         resetInMemoryState();
       }
-      keyPersistenceError = "Session revoked; device state wiped.";
+      if (isTargetActive || !targetUserId) {
+        keyPersistenceError = "Session revoked; device state wiped.";
+      }
     },
 
     async deleteAccountData(userId?: string): Promise<void> {
@@ -274,8 +285,11 @@ export function createSessionStore(deps: SessionStoreDeps): SessionStore {
         resetInMemoryState();
         return;
       }
+      const isTargetActive = !activeSession || activeSession.userId === targetUserId;
       await wipeAccount(targetUserId);
-      keyPersistenceError = null;
+      if (isTargetActive) {
+        keyPersistenceError = null;
+      }
     },
   };
 }

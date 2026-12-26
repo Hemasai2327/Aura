@@ -13,6 +13,7 @@ import {
   loadConversationMessages,
   loadSuppressionState,
   saveLocalMessage,
+  setActiveAccount,
 } from "../../src/storage/localDb";
 import { getPrivateKeyB64, getSessionTokens, getStoredSession, type StoredSession } from "../../src/storage/securePrefs";
 import { AuraApiClient } from "../../src/api/client";
@@ -76,6 +77,7 @@ export default function ChatsScreen() {
           getPrivateKeyB64(),
         ]);
         setSession(storedSess);
+        setActiveAccount(storedSess?.userId ?? null);
         const activeConvId = storedSess?.activeConversationId ?? DEMO_CONVERSATION_ID;
         const [storedMsgs, storedSupp] = await Promise.all([
           loadConversationMessages(activeConvId),

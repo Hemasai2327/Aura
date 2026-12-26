@@ -500,3 +500,101 @@ test("known-vector verification passes through the injected driver boundary", as
   });
   assert.deepEqual(decrypted, payload);
 });
+
+test("encryptForDevices pre-validates all recipients before calling driver.encrypt or pinning keys", async () => {
+  let encryptCalls = 0;
+  const keyMap = new Map([
+    [`${bobPhone.userId}:${bobPhone.deviceId}:${bobPhone.identityKeyB64}`, deterministicBytes(11, 32)],
+    [`${bobTablet.userId}:${bobTablet.deviceId}:${bobTablet.identityKeyB64}`, deterministicBytes(12, 32)],
+  ]);
+  const baseDriver = createTestHarnessDriver({ keyMap });
+  const countingDriver = {
+    ...baseDriver,
+    async encrypt(req) {
+      encryptCalls += 1;
+      return baseDriver.encrypt(req);
+    },
+  };
+
+  // Case 1: [validRecipient, revokedRecipient]
+  const adapter1 = new ProductionCryptoAdapter({ driver: countingDriver, mode: "production" });
+  const revokedTablet = { ...bobTablet, revoked: true, revokedAt: "2026-12-26T00:00:00.000Z" };
+  await assert.rejects(
+    () =>
+      adapter1.encryptForDevices(
+        "conv-preval-1",
+        "msg-preval-1",
+        sender,
+        [bobPhone, revokedTablet],
+        samplePayload("msg-preval-1")
+      ),
+    /revoked/i
+  );
+  assert.equal(encryptCalls, 0, "driver.encrypt must not be called when any recipient is revoked");
+
+  // bobPhone must NOT have been pinned by the rejected call: a different key for bobPhone should succeed now.
+  const rotatedBobPhone = {
+    ...bobPhone,
+    identityKeyB64: bytesToB64(deterministicBytes(91, 32)),
+  };
+  keyMap.set(
+    `${rotatedBobPhone.userId}:${rotatedBobPhone.deviceId}:${rotatedBobPhone.identityKeyB64}`,
+    deterministicBytes(92, 32)
+  );
+  const okAfterReject1 = await adapter1.encryptForDevices(
+    "conv-preval-1",
+    "msg-preval-1b",
+    sender,
+    [rotatedBobPhone],
+    samplePayload("msg-preval-1b")
+  );
+  assert.equal(okAfterReject1.length, 1);
+
+  // Case 2: [validRecipient, changedKeyRecipient]
+  encryptCalls = 0;
+  const adapter2 = new ProductionCryptoAdapter({
+    driver: countingDriver,
+    mode: "production",
+    pinnedRecipientIdentityKeys: new Map([
+      [`${bobTablet.userId}:${bobTablet.deviceId}`, bytesToB64(deterministicBytes(77, 32))],
+    ]),
+  });
+  await assert.rejects(
+    () =>
+      adapter2.encryptForDevices(
+        "conv-preval-2",
+        "msg-preval-2",
+        sender,
+        [bobPhone, bobTablet],
+        samplePayload("msg-preval-2")
+      ),
+    /identity key.*changed/i
+  );
+  assert.equal(encryptCalls, 0, "driver.encrypt must not be called when any recipient key changed");
+
+  // bobPhone must NOT have been pinned by the rejected call.
+  const okAfterReject2 = await adapter2.encryptForDevices(
+    "conv-preval-2",
+    "msg-preval-2b",
+    sender,
+    [rotatedBobPhone],
+    samplePayload("msg-preval-2b")
+  );
+  assert.equal(okAfterReject2.length, 1);
+
+  // Case 3: duplicate (userId, deviceId) with conflicting identity keys
+  encryptCalls = 0;
+  const adapter3 = new ProductionCryptoAdapter({ driver: countingDriver, mode: "production" });
+  await assert.rejects(
+    () =>
+      adapter3.encryptForDevices(
+        "conv-preval-3",
+        "msg-preval-3",
+        sender,
+        [bobPhone, rotatedBobPhone],
+        samplePayload("msg-preval-3")
+      ),
+    /identity key|conflict|duplicate/i
+  );
+  assert.equal(encryptCalls, 0, "driver.encrypt must not be called on conflicting duplicate recipient keys");
+});

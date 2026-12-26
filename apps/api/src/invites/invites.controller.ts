@@ -122,6 +122,16 @@ export class InvitesController {
         throw new BadRequestException("Invite link already used or expired.");
       }
 
+      // Serialize 1:1 pair lookup/creation per sorted user-ID pair so concurrent
+      // redemptions of different invites between the same two users cannot create duplicates.
+      if (typeof tx.$executeRaw === "function") {
+        const [pairA, pairB] = [invite.inviterId, redeemerId].sort();
+        const digest = createHash("sha256").update(`${pairA}:${pairB}`).digest();
+        const lockKey1 = digest.readInt32BE(0);
+        const lockKey2 = digest.readInt32BE(4);
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(${lockKey1}, ${lockKey2})`;
+      }
+
       // One-active-pair normalization: reuse an existing 1:1 conversation if one exists.
       const candidateConversations = await tx.conversation.findMany({
         where: {

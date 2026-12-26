@@ -120,7 +120,7 @@ export async function clearAccountSecrets(userId: string): Promise<void> {
     SecureStore.deleteItemAsync(accountKey(targetUserId, "private_key")),
   ];
 
-  if (activeUserId === targetUserId) {
+  if (!activeUserId || activeUserId === targetUserId) {
     deletes.push(
       SecureStore.deleteItemAsync(ACTIVE_USER_ID_KEY),
       SecureStore.deleteItemAsync(SESSION_TOKENS_STORE),
@@ -168,19 +168,49 @@ export async function saveDeviceIdentity(
   }
 
   const serializedSession = JSON.stringify(session);
+  const scopedPrivateKey = accountKey(session.userId, "private_key");
+  const scopedSessionKey = accountKey(session.userId, "session");
+  const keysToTouch = [
+    scopedPrivateKey,
+    scopedSessionKey,
+    ACTIVE_USER_ID_KEY,
+    PRIVATE_KEY_STORE,
+    SESSION_STORE,
+  ];
 
-  // Persist account-scoped key & session before updating active pointer so a failed write
-  // never leaves a partially active identity behind.
-  await Promise.all([
-    SecureStore.setItemAsync(accountKey(session.userId, "private_key"), privateKeyB64),
-    SecureStore.setItemAsync(accountKey(session.userId, "session"), serializedSession),
-  ]);
+  // Snapshot previous values so any mid-write failure rolls back all touched keys cleanly.
+  const previousValues = new Map<string, string | null>();
+  await Promise.all(
+    keysToTouch.map(async (key) => {
+      previousValues.set(key, await SecureStore.getItemAsync(key));
+    })
+  );
 
-  await Promise.all([
-    SecureStore.setItemAsync(PRIVATE_KEY_STORE, privateKeyB64),
-    SecureStore.setItemAsync(SESSION_STORE, serializedSession),
-    SecureStore.setItemAsync(ACTIVE_USER_ID_KEY, session.userId),
-  ]);
+  const restorePrevious = async () => {
+    await Promise.allSettled(
+      [...previousValues.entries()].map(([key, prev]) =>
+        prev === null ? SecureStore.deleteItemAsync(key) : SecureStore.setItemAsync(key, prev)
+      )
+    );
+  };
+
+  try {
+    // Persist account-scoped key & session before updating active pointer or legacy globals.
+    await Promise.all([
+      SecureStore.setItemAsync(scopedPrivateKey, privateKeyB64),
+      SecureStore.setItemAsync(scopedSessionKey, serializedSession),
+    ]);
+
+    await SecureStore.setItemAsync(ACTIVE_USER_ID_KEY, session.userId);
+
+    await Promise.all([
+      SecureStore.setItemAsync(PRIVATE_KEY_STORE, privateKeyB64),
+      SecureStore.setItemAsync(SESSION_STORE, serializedSession),
+    ]);
+  } catch (err) {
+    await restorePrevious();
+    throw err;
+  }
 }
 
 export async function updateStoredSession(patch: Partial<StoredSession>): Promise<void> {
