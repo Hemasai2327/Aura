@@ -151,7 +151,7 @@ export default function ChatsScreen() {
           const tokens = await getSessionTokens();
           if (!tokens?.accessToken) return;
           const apiClient = new AuraApiClient(session.deviceId, tokens.accessToken, API_BASE);
-          const peerPub = await apiClient.getPeerIdentityKey(session.peerUserId!);
+          const peerPub = await apiClient.getPeerIdentityKey(session.activeConversationId!);
           if (!peerPub) return;
           await apiClient.sendEncryptedMessage(session.activeConversationId!, msgId, peerPub, {
             schemaVersion: 1,

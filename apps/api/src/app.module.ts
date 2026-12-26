@@ -7,6 +7,7 @@ import { IdentityService } from "./auth/identity.service";
 import { RateLimitService } from "./auth/rate-limit.service";
 import { SessionRepository } from "./auth/session.repository";
 import { SessionService } from "./auth/session.service";
+import { ConversationsController } from "./conversations/conversations.controller";
 import { HealthController } from "./health.controller";
 import { InvitesController } from "./invites/invites.controller";
 import { MessagesController } from "./messages/messages.controller";
@@ -20,6 +21,7 @@ import { ChatGateway } from "./realtime/chat.gateway";
   controllers: [
     HealthController,
     AuthController,
+    ConversationsController,
     MessagesController,
     InvitesController,
     MoodsController,

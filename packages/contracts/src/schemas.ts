@@ -438,6 +438,46 @@ export function parseSyncQuery(input: unknown): { conversationId: string; afterS
   return { conversationId, afterSeq };
 }
 
+const CONVERSATION_LIST_QUERY_KEYS = new Set(["cursor", "limit"]);
+
+export function parseConversationListQuery(input: unknown): {
+  cursor?: string;
+  limit: number;
+} {
+  if (input === undefined || input === null) {
+    return { limit: 20 };
+  }
+  assertPlainObject(input, "query");
+  rejectUnknownKeys(input, CONVERSATION_LIST_QUERY_KEYS);
+
+  let cursor: string | undefined;
+  if (input.cursor !== undefined && input.cursor !== "") {
+    cursor = parseUuid(input.cursor, "cursor");
+  }
+
+  let limit = 20;
+  if (input.limit !== undefined && input.limit !== "") {
+    const raw =
+      typeof input.limit === "string" ? Number(input.limit) : input.limit;
+    if (
+      typeof raw !== "number" ||
+      !Number.isInteger(raw) ||
+      raw < 1 ||
+      raw > 50
+    ) {
+      throw new SchemaValidationError("Validation failed.", [
+        'Expected integer between 1 and 50 at "limit"',
+      ]);
+    }
+    limit = raw;
+  }
+
+  return {
+    ...(cursor !== undefined ? { cursor } : {}),
+    limit,
+  };
+}
+
 const SOCKET_JOIN_KEYS = new Set(["conversationId"]);
 
 export function parseSocketJoinPayload(input: unknown): { conversationId: string } {

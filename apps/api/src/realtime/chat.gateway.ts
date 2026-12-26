@@ -162,6 +162,21 @@ export class ChatGateway implements OnGatewayConnection {
     this.server.to(`user:${userId}`).emit("device.revoked", { userId, deviceId });
   }
 
+  broadcastConversationPaired(
+    conversationId: string,
+    inviterId: string,
+    redeemerId: string
+  ) {
+    this.server?.to?.(`user:${inviterId}`)?.emit?.("conversation.paired", {
+      conversationId,
+      peerUserId: redeemerId,
+    });
+    this.server?.to?.(`user:${redeemerId}`)?.emit?.("conversation.paired", {
+      conversationId,
+      peerUserId: inviterId,
+    });
+  }
+
   disconnectDeviceSockets(userId: string, deviceId: string) {
     const room = this.server?.in?.(`device:${userId}:${deviceId}`);
     if (room && typeof room.disconnectSockets === "function") {

@@ -1,5 +1,8 @@
 import type {
   AuthSessionResponse,
+  ConversationListResponse,
+  ConversationPeerKeysResponse,
+  ConversationSummary,
   CreateSessionDTO,
   DecryptedMessagePayload,
   EncryptedMoodUpdateDTO,
@@ -179,10 +182,31 @@ export class AuraApiClient {
     });
   }
 
-  async getPeerIdentityKey(peerUserId: string): Promise<string | null> {
-    const res = await this.request<{ devices: Array<{ identityKey: string }> }>(
-      `/auth/devices/${encodeURIComponent(peerUserId)}`
+  listConversations(params?: {
+    cursor?: string;
+    limit?: number;
+  }): Promise<ConversationListResponse> {
+    const query = new URLSearchParams();
+    if (params?.cursor) query.set("cursor", params.cursor);
+    if (params?.limit !== undefined) query.set("limit", String(params.limit));
+    const qs = query.toString();
+    return this.request<ConversationListResponse>(`/conversations${qs ? `?${qs}` : ""}`);
+  }
+
+  getConversation(conversationId: string): Promise<ConversationSummary> {
+    return this.request<ConversationSummary>(
+      `/conversations/${encodeURIComponent(conversationId)}`
     );
+  }
+
+  getConversationPeerKeys(conversationId: string): Promise<ConversationPeerKeysResponse> {
+    return this.request<ConversationPeerKeysResponse>(
+      `/conversations/${encodeURIComponent(conversationId)}/peer-keys`
+    );
+  }
+
+  async getPeerIdentityKey(conversationId: string): Promise<string | null> {
+    const res = await this.getConversationPeerKeys(conversationId);
     return res.devices[0]?.identityKey ?? null;
   }
 

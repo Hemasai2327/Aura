@@ -192,4 +192,35 @@ export interface AuthSessionResponse {
   refreshExpiresAt: string;
 }
 
+export interface ConversationParticipantSummary {
+  userId: string;
+  handle: string;
+  joinedAt: string;
+}
+
+export interface ConversationSummary {
+  id: string;
+  nextSeq: number;
+  createdAt: string;
+  participants: ConversationParticipantSummary[];
+}
+
+export interface ConversationListResponse {
+  conversations: ConversationSummary[];
+  nextCursor: string | null;
+}
+
+export interface PeerPublicDeviceKey {
+  deviceId: string;
+  userId: string;
+  platform: "ios" | "android" | "web";
+  identityKey: string;
+  createdAt: string;
+}
+
+export interface ConversationPeerKeysResponse {
+  conversationId: string;
+  devices: PeerPublicDeviceKey[];
+}
+
 export * from "./schemas.js";
