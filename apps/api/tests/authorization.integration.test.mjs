@@ -12,6 +12,7 @@ import {
   RateLimitExceededException,
   RateLimitService,
 } from "../dist/auth/rate-limit.service.js";
+import { MessageEventsService } from "../dist/messages/message-events.service.js";
 import { MessagesService } from "../dist/messages/messages.service.js";
 import { MessagesController } from "../dist/messages/messages.controller.js";
 import { PrivacyController } from "../dist/privacy/privacy.controller.js";
@@ -67,11 +68,14 @@ function createAuthzHarness() {
   ];
   const blocks = [];
   const envelopes = [];
+  const messageEvents = [];
+  const outboxEvents = [];
   const reports = [];
   const invites = [];
   const moods = [];
   const revokedSessions = [];
   let nextSeq = 1;
+  let nextEventSeq = 1;
 
   const prisma = {
     device: {
@@ -178,15 +182,36 @@ function createAuthzHarness() {
     user: {
       delete: async () => ({ id: UUID.alice }),
     },
+    messageEvent: {
+      findFirst: async ({ where }) =>
+        messageEvents.find(
+          (e) =>
+            (!where.messageId || e.messageId === where.messageId) &&
+            (!where.eventType || e.eventType === where.eventType)
+        ) ?? null,
+    },
     $transaction: async (fn) => {
       const tx = {
         conversation: {
-          update: async () => {
-            nextSeq += 1;
-            return { nextSeq };
+          update: async ({ data }) => {
+            if (data.nextSeq?.increment) nextSeq += data.nextSeq.increment;
+            if (data.nextEventSeq?.increment) nextEventSeq += data.nextEventSeq.increment;
+            return { nextSeq, nextEventSeq };
           },
         },
         messageEnvelope: {
+          findUnique: async ({ where }) => {
+            if (where.id) return envelopes.find((e) => e.id === where.id) ?? null;
+            if (where.conversationId_clientMsgId) {
+              const { conversationId, clientMsgId } = where.conversationId_clientMsgId;
+              return (
+                envelopes.find(
+                  (e) => e.conversationId === conversationId && e.clientMsgId === clientMsgId
+                ) ?? null
+              );
+            }
+            return null;
+          },
           create: async ({ data }) => {
             const row = {
               id: `msg-${envelopes.length + 1}`,
@@ -194,6 +219,31 @@ function createAuthzHarness() {
               createdAt: new Date(),
             };
             envelopes.push(row);
+            return row;
+          },
+          update: async ({ where, data }) => {
+            const row = envelopes.find((e) => e.id === where.id);
+            Object.assign(row, data);
+            return row;
+          },
+        },
+        messageEvent: {
+          findFirst: async ({ where }) =>
+            messageEvents.find(
+              (e) =>
+                (!where.messageId || e.messageId === where.messageId) &&
+                (!where.eventType || e.eventType === where.eventType)
+            ) ?? null,
+          create: async ({ data }) => {
+            const row = { id: `evt-${messageEvents.length + 1}`, ...data };
+            messageEvents.push(row);
+            return row;
+          },
+        },
+        outboxEvent: {
+          create: async ({ data }) => {
+            const row = { id: `out-${outboxEvents.length + 1}`, ...data };
+            outboxEvents.push(row);
             return row;
           },
         },
@@ -252,7 +302,8 @@ function createAuthzHarness() {
   const deviceService = new DeviceService(prisma);
   const store = new InMemoryRateLimitStore();
   const rateLimitService = new RateLimitService(store);
-  const messagesService = new MessagesService(prisma, deviceService);
+  const messageEventsService = new MessageEventsService(prisma);
+  const messagesService = new MessagesService(prisma, deviceService, messageEventsService);
   const gateway = new ChatGateway(
     messagesService,
     prisma,

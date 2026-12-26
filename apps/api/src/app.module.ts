@@ -11,6 +11,7 @@ import { ConversationsController } from "./conversations/conversations.controlle
 import { HealthController } from "./health.controller";
 import { InvitesController } from "./invites/invites.controller";
 import { MessagesController } from "./messages/messages.controller";
+import { MessageEventsService } from "./messages/message-events.service";
 import { MessagesService } from "./messages/messages.service";
 import { MoodsController } from "./moods/moods.controller";
 import { PrismaService } from "./prisma.service";
@@ -34,6 +35,7 @@ import { ChatGateway } from "./realtime/chat.gateway";
     SessionService,
     DeviceService,
     RateLimitService,
+    MessageEventsService,
     MessagesService,
     ChatGateway,
     {

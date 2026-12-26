@@ -224,3 +224,4 @@ export interface ConversationPeerKeysResponse {
 }
 
 export * from "./schemas.js";
+export * from "./events.js";

@@ -103,12 +103,16 @@ model BlockedUser {
 }
 
 model Conversation {
-  id        String               @id @default(uuid())
-  nextSeq   Int                  @default(1)
-  createdAt DateTime             @default(now())
+  id                  String               @id @default(uuid())
+  nextSeq             Int                  @default(1)
+  nextEventSeq        Int                  @default(1)
+  minRetainedEventSeq Int                  @default(1)
+  createdAt           DateTime             @default(now())
 
-  members   ConversationMember[]
-  messages  MessageEnvelope[]
+  members             ConversationMember[]
+  messages            MessageEnvelope[]
+  events              MessageEvent[]
+  outboxEvents        OutboxEvent[]
 }
 
 model ConversationMember {
@@ -126,10 +130,40 @@ model ConversationMember {
 
 // ZERO PLAINTEXT COLUMNS: text, intent, clarifications, and edits live inside ciphertextB64
 model MessageEnvelope {
-  id             String       @id @default(uuid())
+  id                 String           @id @default(uuid())
+  conversationId     String
+  clientMsgId        String
+  serverSeq          Int
+  senderUserId       String
+  senderDeviceId     String
+  cipherVersion      String
+  ciphertextB64      String
+  nonceB64           String
+  authTagB64         String
+  keyId              String
+  requestFingerprint String?
+  version            Int              @default(1)
+  deletedAt          DateTime?
+  createdAt          DateTime         @default(now())
+
+  conversation       Conversation     @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  sender             User             @relation("SenderMessages", fields: [senderUserId], references: [id], onDelete: Cascade)
+  receipts           MessageReceipt[]
+  events             MessageEvent[]
+
+  @@unique([conversationId, clientMsgId])
+  @@index([conversationId, serverSeq])
+}
+
+// Append-only per-conversation event journal (create | edit | tombstone)
+model MessageEvent {
+  id             String          @id @default(uuid())
   conversationId String
+  messageId      String
   clientMsgId    String
-  serverSeq      Int
+  eventSeq       Int
+  eventType      String          // create | edit | tombstone
+  version        Int
   senderUserId   String
   senderDeviceId String
   cipherVersion  String
@@ -137,14 +171,35 @@ model MessageEnvelope {
   nonceB64       String
   authTagB64     String
   keyId          String
+  deletedAt      DateTime?
+  createdAt      DateTime        @default(now())
+
+  conversation   Conversation    @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  message        MessageEnvelope @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  @@unique([conversationId, eventSeq])
+  @@index([conversationId, eventSeq])
+}
+
+// Transactional outbox for reliable event publication
+model OutboxEvent {
+  id             String       @id @default(uuid())
+  eventId        String
+  conversationId String
+  eventSeq       Int
+  eventType      String       // create | edit | tombstone
+  payloadJson    String
+  status         String       @default("pending") // pending | published | failed
+  attempts       Int          @default(0)
+  nextAttemptAt  DateTime     @default(now())
+  publishedAt    DateTime?
+  lastError      String?
   createdAt      DateTime     @default(now())
 
   conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
-  sender         User         @relation("SenderMessages", fields: [senderUserId], references: [id], onDelete: Cascade)
-  receipts       MessageReceipt[]
 
-  @@unique([conversationId, clientMsgId])
-  @@index([conversationId, serverSeq])
+  @@unique([eventId])
+  @@index([status, nextAttemptAt])
 }
 
 model MessageReceipt {
