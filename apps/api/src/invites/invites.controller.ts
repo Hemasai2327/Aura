@@ -2,7 +2,6 @@ import {
   BadRequestException,
   Controller,
   NotFoundException,
-  Optional,
   Param,
   Post,
 } from "@nestjs/common";
@@ -18,21 +17,17 @@ import { PrismaService } from "../prisma.service";
 export class InvitesController {
   constructor(
     private readonly prisma: PrismaService,
-    @Optional() private readonly devices?: DeviceService,
-    @Optional() private readonly rateLimit?: RateLimitService
+    private readonly devices: DeviceService,
+    private readonly rateLimit: RateLimitService
   ) {}
 
   @Post()
   async createInvite(@CurrentPrincipal() principal: Principal) {
-    if (this.devices) {
-      await this.devices.assertActiveDevice(principal);
-    }
-    if (this.rateLimit) {
-      await this.rateLimit.consume("invites.create", {
-        userId: principal.userId,
-        deviceId: principal.deviceId,
-      });
-    }
+    await this.devices.assertActiveDevice(principal);
+    await this.rateLimit.consume("invites.create", {
+      userId: principal.userId,
+      deviceId: principal.deviceId,
+    });
     const inviterId = principal.userId;
     const rawToken = randomBytes(18).toString("base64url");
     const tokenHash = createHash("sha256").update(rawToken).digest("hex");
@@ -53,15 +48,11 @@ export class InvitesController {
     @CurrentPrincipal() principal: Principal,
     @Param("token", new SchemaValidationPipe(parseInviteTokenParam)) rawToken: string
   ) {
-    if (this.devices) {
-      await this.devices.assertActiveDevice(principal);
-    }
-    if (this.rateLimit) {
-      await this.rateLimit.consume("invites.redeem", {
-        userId: principal.userId,
-        deviceId: principal.deviceId,
-      });
-    }
+    await this.devices.assertActiveDevice(principal);
+    await this.rateLimit.consume("invites.redeem", {
+      userId: principal.userId,
+      deviceId: principal.deviceId,
+    });
     const redeemerId = principal.userId;
     const tokenHash = createHash("sha256").update(rawToken).digest("hex");
     const invite = await this.prisma.inviteToken.findUnique({ where: { tokenHash } });

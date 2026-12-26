@@ -18,6 +18,7 @@ export class AuraRealtimeClient {
 
   connect(
     wsUrl: string | undefined,
+    accessToken: string,
     userId: string,
     conversationId: string,
     localPrivateKeyB64: string,
@@ -33,9 +34,12 @@ export class AuraRealtimeClient {
     if (config.demo) {
       throw new Error("Demo builds must never connect to a live WebSocket API.");
     }
+    if (!accessToken || typeof accessToken !== "string") {
+      throw new Error("Access token required to connect to realtime WebSocket API.");
+    }
     this.disconnect();
     this.socket = io(wsUrl ?? config.socketUrl, {
-      auth: { userId },
+      auth: { accessToken },
       transports: ["websocket"],
     });
 

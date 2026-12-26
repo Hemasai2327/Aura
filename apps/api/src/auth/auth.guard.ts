@@ -1,6 +1,5 @@
 import {
   Injectable,
-  Optional,
   UnauthorizedException,
   type CanActivate,
   type ExecutionContext,
@@ -23,7 +22,7 @@ export class AuthGuard implements CanActivate {
   constructor(
     private readonly reflector: Reflector,
     private readonly sessions: SessionService,
-    @Optional() private readonly devices?: DeviceService
+    private readonly devices: DeviceService
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -42,9 +41,7 @@ export class AuthGuard implements CanActivate {
     }
 
     const principal = await this.sessions.authenticate(token);
-    if (this.devices) {
-      await this.devices.assertActiveDevice(principal);
-    }
+    await this.devices.assertActiveDevice(principal);
     request.principal = principal;
     return true;
   }

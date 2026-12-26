@@ -2,7 +2,6 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
-  Optional,
 } from "@nestjs/common";
 import type { EncryptedEnvelopeDTO, ServerMessageEnvelope } from "@aura/contracts";
 import { assertZeroPlaintextPayload } from "@aura/crypto";
@@ -14,7 +13,7 @@ import { PrismaService } from "../prisma.service";
 export class MessagesService {
   constructor(
     private readonly prisma: PrismaService,
-    @Optional() private readonly devices?: DeviceService
+    private readonly devices: DeviceService
   ) {}
 
   async storeEncryptedEnvelope(
@@ -31,9 +30,7 @@ export class MessagesService {
       if (dto.senderDeviceId !== principal.deviceId) {
         throw new ForbiddenException("senderDeviceId does not match authenticated device.");
       }
-      if (this.devices) {
-        await this.devices.authorizeConversation(principal, dto.conversationId, "send");
-      }
+      await this.devices.authorizeConversation(principal, dto.conversationId, "send");
     }
 
     // Verify membership & ensure sender is not blocked
@@ -112,9 +109,7 @@ export class MessagesService {
       if (principal.userId !== userId) {
         throw new ForbiddenException("User identity does not match authenticated principal.");
       }
-      if (this.devices) {
-        await this.devices.authorizeConversation(principal, conversationId, "sync");
-      }
+      await this.devices.authorizeConversation(principal, conversationId, "sync");
     } else {
       const member = await this.prisma.conversationMember.findUnique({
         where: { conversationId_userId: { conversationId, userId } },
@@ -148,9 +143,7 @@ export class MessagesService {
       if (principal.userId !== senderUserId) {
         throw new ForbiddenException("Sender identity does not match authenticated principal.");
       }
-      if (this.devices) {
-        await this.devices.authorizeConversation(principal, existing.conversationId, "edit");
-      }
+      await this.devices.authorizeConversation(principal, existing.conversationId, "edit");
     }
 
     const updated = await this.prisma.messageEnvelope.update({
@@ -183,9 +176,7 @@ export class MessagesService {
       if (principal.userId !== senderUserId) {
         throw new ForbiddenException("Sender identity does not match authenticated principal.");
       }
-      if (this.devices) {
-        await this.devices.authorizeConversation(principal, existing.conversationId, "delete");
-      }
+      await this.devices.authorizeConversation(principal, existing.conversationId, "delete");
     }
 
     await this.prisma.messageEnvelope.update({

@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Optional, Param, Post } from "@nestjs/common";
+import { Body, Controller, Delete, NotFoundException, Param, Post } from "@nestjs/common";
 import { parseReportAbuseDTO, parseUuidParam, type ReportAbuseDTO } from "@aura/contracts";
 import { DeviceService } from "../auth/device.service";
 import { CurrentPrincipal, type Principal } from "../auth/principal";
@@ -13,9 +13,9 @@ export class PrivacyController {
   constructor(
     private readonly prisma: PrismaService,
     private readonly chatGateway: ChatGateway,
-    @Optional() private readonly sessions?: SessionService,
-    @Optional() private readonly devices?: DeviceService,
-    @Optional() private readonly rateLimit?: RateLimitService
+    private readonly sessions: SessionService,
+    private readonly devices: DeviceService,
+    private readonly rateLimit: RateLimitService
   ) {}
 
   @Post("blocks/:blockedId")
@@ -24,9 +24,7 @@ export class PrivacyController {
     @Param("blockedId", new SchemaValidationPipe((v) => parseUuidParam(v, "blockedId")))
     blockedId: string
   ) {
-    if (this.devices) {
-      await this.devices.assertActiveDevice(principal);
-    }
+    await this.devices.assertActiveDevice(principal);
     const blockerId = principal.userId;
     await this.prisma.blockedUser.upsert({
       where: { blockerId_blockedId: { blockerId, blockedId } },
@@ -43,9 +41,7 @@ export class PrivacyController {
     @Param("blockedId", new SchemaValidationPipe((v) => parseUuidParam(v, "blockedId")))
     blockedId: string
   ) {
-    if (this.devices) {
-      await this.devices.assertActiveDevice(principal);
-    }
+    await this.devices.assertActiveDevice(principal);
     const blockerId = principal.userId;
     await this.prisma.blockedUser.deleteMany({ where: { blockerId, blockedId } });
     return { status: "unblocked", blockedId };
@@ -57,25 +53,22 @@ export class PrivacyController {
     @Param("deviceId", new SchemaValidationPipe((v) => parseUuidParam(v, "deviceId")))
     deviceId: string
   ) {
-    if (this.devices) {
-      await this.devices.assertActiveDevice(principal);
-    }
-    if (this.rateLimit) {
-      await this.rateLimit.consume("devices.revoke", {
-        userId: principal.userId,
-        deviceId: principal.deviceId,
-      });
-    }
+    await this.devices.assertActiveDevice(principal);
+    await this.rateLimit.consume("devices.revoke", {
+      userId: principal.userId,
+      deviceId: principal.deviceId,
+    });
     const userId = principal.userId;
-    await this.prisma.device.updateMany({
+    const updated = await this.prisma.device.updateMany({
       where: { id: deviceId, userId },
       data: { revokedAt: new Date() },
     });
-    if (this.sessions) {
-      await this.sessions.revokeDeviceSessions(userId, deviceId);
+    if (updated.count === 0) {
+      throw new NotFoundException("Device not found.");
     }
+    await this.sessions.revokeDeviceSessions(userId, deviceId);
     this.chatGateway.broadcastDeviceRevoked(userId, deviceId);
-    this.chatGateway.disconnectDeviceSockets?.(userId, deviceId);
+    this.chatGateway.disconnectDeviceSockets(userId, deviceId);
     return { status: "revoked", deviceId };
   }
 
@@ -84,15 +77,11 @@ export class PrivacyController {
     @CurrentPrincipal() principal: Principal,
     @Body(new SchemaValidationPipe(parseReportAbuseDTO)) dto: ReportAbuseDTO
   ) {
-    if (this.devices) {
-      await this.devices.assertActiveDevice(principal);
-    }
-    if (this.rateLimit) {
-      await this.rateLimit.consume("reports.create", {
-        userId: principal.userId,
-        deviceId: principal.deviceId,
-      });
-    }
+    await this.devices.assertActiveDevice(principal);
+    await this.rateLimit.consume("reports.create", {
+      userId: principal.userId,
+      deviceId: principal.deviceId,
+    });
     const reporterUserId = principal.userId;
     const report = await this.prisma.abuseReport.create({
       data: {
@@ -110,16 +99,13 @@ export class PrivacyController {
   /** App Store & Google Play mandatory in-app account deletion endpoint */
   @Delete("account")
   async deleteAccount(@CurrentPrincipal() principal: Principal) {
-    if (this.devices) {
-      await this.devices.assertActiveDevice(principal);
-    }
-    if (this.rateLimit) {
-      await this.rateLimit.consume("account.delete", {
-        userId: principal.userId,
-        deviceId: principal.deviceId,
-      });
-    }
+    await this.devices.assertActiveDevice(principal);
+    await this.rateLimit.consume("account.delete", {
+      userId: principal.userId,
+      deviceId: principal.deviceId,
+    });
     await this.prisma.user.delete({ where: { id: principal.userId } });
+    this.chatGateway.disconnectUserSockets(principal.userId);
     return { status: "deleted", deletedAt: new Date().toISOString() };
   }
 }

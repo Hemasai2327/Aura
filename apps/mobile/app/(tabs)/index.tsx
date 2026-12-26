@@ -70,8 +70,9 @@ export default function ChatsScreen() {
   useEffect(() => {
     void (async () => {
       try {
-        const [storedSess, privKey] = await Promise.all([
+        const [storedSess, tokens, privKey] = await Promise.all([
           getStoredSession(),
+          getSessionTokens(),
           getPrivateKeyB64(),
         ]);
         setSession(storedSess);
@@ -85,8 +86,14 @@ export default function ChatsScreen() {
         }
         setSuppression(storedSupp);
 
-        if (storedSess && privKey) {
-          realtimeRef.current.connect(WS_BASE, storedSess.userId, activeConvId, privKey, {
+        if (storedSess && tokens?.accessToken && privKey) {
+          realtimeRef.current.connect(
+            WS_BASE,
+            tokens.accessToken,
+            storedSess.userId,
+            activeConvId,
+            privKey,
+            {
             onMessage: ({ envelope, decrypted }) => {
               const incoming: LocalMessage = {
                 id: envelope.id,

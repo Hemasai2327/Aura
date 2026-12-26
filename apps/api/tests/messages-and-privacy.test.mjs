@@ -3,6 +3,17 @@ import { test } from "node:test";
 import { MessagesService } from "../dist/messages/messages.service.js";
 import { PrivacyController } from "../dist/privacy/privacy.controller.js";
 import { AuthController } from "../dist/auth/auth.controller.js";
+import { DeviceService } from "../dist/auth/device.service.js";
+import { InMemoryRateLimitStore, RateLimitService } from "../dist/auth/rate-limit.service.js";
+
+function createTestDeps(prisma) {
+  const devices = new DeviceService(prisma);
+  const rateLimit = new RateLimitService(new InMemoryRateLimitStore());
+  const sessions = {
+    revokeDeviceSessions: async () => {},
+  };
+  return { devices, rateLimit, sessions };
+}
 
 function createMockPrisma() {
   const members = [
@@ -100,7 +111,8 @@ function createMockPrisma() {
 
 test("MessagesService enforces zero-plaintext, membership, idempotency, and monotonic serverSeq", async () => {
   const { prisma } = createMockPrisma();
-  const service = new MessagesService(prisma);
+  const { devices } = createTestDeps(prisma);
+  const service = new MessagesService(prisma, devices);
 
   const baseEnvelope = {
     conversationId: "conv-1",
@@ -163,13 +175,21 @@ test("MessagesService enforces zero-plaintext, membership, idempotency, and mono
 
 test("PrivacyController evicts blocked pair sockets and broadcasts device.revoked", async () => {
   const { prisma } = createMockPrisma();
+  const { devices, rateLimit, sessions } = createTestDeps(prisma);
   const events = [];
   const mockGateway = {
     evictBlockedPair: async (a, b) => events.push(["evict", a, b]),
     broadcastDeviceRevoked: (u, d) => events.push(["revoked", u, d]),
+    disconnectDeviceSockets: (u, d) => events.push(["disconnect-device", u, d]),
+    disconnectUserSockets: (u) => events.push(["disconnect-user", u]),
   };
+  prisma.device.findUnique = async ({ where }) => ({
+    id: where.id,
+    userId: "u-ananya",
+    revokedAt: null,
+  });
 
-  const controller = new PrivacyController(prisma, mockGateway);
+  const controller = new PrivacyController(prisma, mockGateway, sessions, devices, rateLimit);
   const ananyaPrincipal = { userId: "u-ananya", deviceId: "dev-ananya", sessionId: "sess-ananya" };
   await controller.blockUser(ananyaPrincipal, "u-hemasai");
   await controller.revokeDevice(ananyaPrincipal, "dev-old");
@@ -177,10 +197,11 @@ test("PrivacyController evicts blocked pair sockets and broadcasts device.revoke
   assert.deepEqual(events, [
     ["evict", "u-ananya", "u-hemasai"],
     ["revoked", "u-ananya", "dev-old"],
+    ["disconnect-device", "u-ananya", "dev-old"],
   ]);
 
   // Blocked user cannot send
-  const service = new MessagesService(prisma);
+  const service = new MessagesService(prisma, devices);
   await assert.rejects(() =>
     service.storeEncryptedEnvelope("u-hemasai", {
       conversationId: "conv-1",
@@ -198,7 +219,13 @@ test("PrivacyController evicts blocked pair sockets and broadcasts device.revoke
 
 test("AuthController enforces verified Principal on device lookup", async () => {
   const { prisma } = createMockPrisma();
-  const auth = new AuthController(prisma, {});
+  const { devices, rateLimit } = createTestDeps(prisma);
+  prisma.device.findUnique = async ({ where }) => ({
+    id: where.id,
+    userId: "u-alice",
+    revokedAt: null,
+  });
+  const auth = new AuthController(prisma, {}, devices, rateLimit);
   await assert.rejects(() =>
     auth.getActiveDevices(
       { userId: "u-alice", deviceId: "dev-a", sessionId: "sess-a" },

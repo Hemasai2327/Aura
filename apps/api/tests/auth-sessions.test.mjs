@@ -16,9 +16,12 @@ import {
 import { assertProductionReleaseGate } from "../dist/config/release-gate.js";
 import { parseServerEnv } from "../dist/config/env.js";
 import {
+  IdentityService,
   LocalFakeIdentityVerifier,
   OidcJwtIdentityVerifier,
 } from "../dist/auth/identity.service.js";
+import { DeviceService } from "../dist/auth/device.service.js";
+import { InMemoryRateLimitStore, RateLimitService } from "../dist/auth/rate-limit.service.js";
 import { SessionRepository } from "../dist/auth/session.repository.js";
 import { SessionService } from "../dist/auth/session.service.js";
 import { AuthGuard } from "../dist/auth/auth.guard.js";
@@ -314,9 +317,10 @@ test("AuthGuard denies missing token and ignores spoofed x-aura-user-id header (
     audience: "aura-api",
     secret: "test_only_hmac_secret_that_is_at_least_32_chars",
   });
-  const sessions = new SessionService(repo, verifier);
+  const sessions = new SessionService(repo, IdentityService.withVerifier(verifier));
+  const devices = new DeviceService(prisma);
   const reflector = new Reflector();
-  const guard = new AuthGuard(reflector, sessions);
+  const guard = new AuthGuard(reflector, sessions, devices);
 
   // No Authorization header => 401
   await assert.rejects(
@@ -394,9 +398,11 @@ test("session lifecycle: hash-only storage, refresh rotation, replay revokes fam
     audience: "aura-api",
     secret: "test_only_hmac_secret_that_is_at_least_32_chars",
   });
-  const sessions = new SessionService(repo, verifier);
-  const authController = new AuthController(prisma, sessions);
-  const guard = new AuthGuard(new Reflector(), sessions);
+  const sessions = new SessionService(repo, IdentityService.withVerifier(verifier));
+  const devices = new DeviceService(prisma);
+  const rateLimit = new RateLimitService(new InMemoryRateLimitStore());
+  const authController = new AuthController(prisma, sessions, devices, rateLimit);
+  const guard = new AuthGuard(new Reflector(), sessions, devices);
 
   const assertA = verifier.mintTestAssertion({ subject: "sub-alice" });
   const assertB = verifier.mintTestAssertion({ subject: "sub-bob" });
@@ -492,8 +498,10 @@ test("concurrent refresh with the same token prevents fork and revokes entire fa
     audience: "aura-api",
     secret: "test_only_hmac_secret_that_is_at_least_32_chars",
   });
-  const sessions = new SessionService(repo, verifier);
-  const authController = new AuthController(prisma, sessions);
+  const sessions = new SessionService(repo, IdentityService.withVerifier(verifier));
+  const devices = new DeviceService(prisma);
+  const rateLimit = new RateLimitService(new InMemoryRateLimitStore());
+  const authController = new AuthController(prisma, sessions, devices, rateLimit);
 
   const sess = await authController.createSession(
     makeValidConsentBody(verifier.mintTestAssertion({ subject: "sub-race" }), "race_user")
@@ -525,5 +533,87 @@ test("concurrent refresh with the same token prevents fork and revokes entire fa
       (err) => err instanceof UnauthorizedException
     );
   }
+});
+
+test("AuthGuard rejects a revoked device even if session row is not yet revoked", async () => {
+  const prisma = createInMemoryAuthPrisma();
+  const repo = new SessionRepository(prisma);
+  const verifier = new LocalFakeIdentityVerifier({
+    env: "test",
+    issuer: "https://issuer.test",
+    audience: "aura-api",
+    secret: "test_only_hmac_secret_that_is_at_least_32_chars",
+  });
+  const sessions = new SessionService(repo, IdentityService.withVerifier(verifier));
+  const devices = new DeviceService(prisma);
+  const guard = new AuthGuard(new Reflector(), sessions, devices);
+
+  const sess = await sessions.createSession(
+    makeValidConsentBody(verifier.mintTestAssertion({ subject: "sub-guard-rev" }), "guard_rev")
+  );
+  const origAuthenticate = sessions.authenticate.bind(sessions);
+  sessions.authenticate = async () => ({
+    userId: sess.userId,
+    deviceId: sess.deviceId,
+    sessionId: sess.sessionId,
+  });
+
+  await prisma.device.updateMany({
+    where: { id: sess.deviceId, userId: sess.userId },
+    data: { revokedAt: new Date() },
+  });
+
+  await assert.rejects(
+    () => guard.canActivate(makeExecContext({ authorization: `Bearer ${sess.accessToken}` })),
+    (err) => err instanceof ForbiddenException
+  );
+
+  sessions.authenticate = origAuthenticate;
+});
+
+test("SessionService.logout handles single session family, revokeAllDevices, and refresh-token fallback", async () => {
+  const prisma = createInMemoryAuthPrisma();
+  const repo = new SessionRepository(prisma);
+  const verifier = new LocalFakeIdentityVerifier({
+    env: "test",
+    issuer: "https://issuer.test",
+    audience: "aura-api",
+    secret: "test_only_hmac_secret_that_is_at_least_32_chars",
+  });
+  const sessions = new SessionService(repo, IdentityService.withVerifier(verifier));
+  const revocationEvents = [];
+  sessions.registerRevocationListener((evt) => revocationEvents.push(evt));
+
+  const assertion1 = verifier.mintTestAssertion({ subject: "sub-logout-user" });
+  const dev1 = await sessions.createSession(makeValidConsentBody(assertion1, "logout_user"));
+  const dev2 = await sessions.createSession(
+    makeValidConsentBody(verifier.mintTestAssertion({ subject: "sub-logout-user" }), "logout_user")
+  );
+
+  // Single-session logout revokes only dev1 family and notifies session revocation
+  await sessions.logout({ accessToken: dev1.accessToken });
+  await assert.rejects(() => sessions.authenticate(dev1.accessToken), UnauthorizedException);
+  await assert.doesNotReject(() => sessions.authenticate(dev2.accessToken));
+  assert.deepEqual(revocationEvents[0], { kind: "session", sessionId: dev1.sessionId });
+
+  // Refresh-token fallback when access token is invalid/expired
+  const dev3 = await sessions.createSession(
+    makeValidConsentBody(verifier.mintTestAssertion({ subject: "sub-logout-user" }), "logout_user")
+  );
+  await sessions.logout({
+    accessToken: "invalid_expired_token_placeholder_32chars",
+    refreshToken: dev3.refreshToken,
+  });
+  await assert.rejects(() => sessions.authenticate(dev3.accessToken), UnauthorizedException);
+  assert.deepEqual(revocationEvents[1], { kind: "session", sessionId: dev3.sessionId });
+
+  // revokeAllDevices revokes remaining active sessions for the user and notifies user revocation
+  const dev4 = await sessions.createSession(
+    makeValidConsentBody(verifier.mintTestAssertion({ subject: "sub-logout-user" }), "logout_user")
+  );
+  await sessions.logout({ accessToken: dev2.accessToken, revokeAllDevices: true });
+  await assert.rejects(() => sessions.authenticate(dev2.accessToken), UnauthorizedException);
+  await assert.rejects(() => sessions.authenticate(dev4.accessToken), UnauthorizedException);
+  assert.deepEqual(revocationEvents[2], { kind: "user", userId: dev2.userId });
 });
 

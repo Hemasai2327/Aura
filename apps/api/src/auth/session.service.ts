@@ -16,15 +16,33 @@ function generateOpaqueToken(): string {
   return randomBytes(32).toString("base64url");
 }
 
+export type SessionRevocationEvent =
+  | { kind: "session"; sessionId: string }
+  | { kind: "device"; userId: string; deviceId: string }
+  | { kind: "user"; userId: string };
+
+export type SessionRevocationListener = (event: SessionRevocationEvent) => void;
+
 @Injectable()
 export class SessionService {
   private readonly verifier: IdentityVerifier;
+  private readonly revocationListeners: SessionRevocationListener[] = [];
 
   constructor(
     private readonly repository: SessionRepository,
-    identityService: IdentityService | IdentityVerifier
+    identityService: IdentityService
   ) {
     this.verifier = identityService;
+  }
+
+  registerRevocationListener(listener: SessionRevocationListener): void {
+    this.revocationListeners.push(listener);
+  }
+
+  private notifyRevoked(event: SessionRevocationEvent): void {
+    for (const listener of this.revocationListeners) {
+      listener(event);
+    }
   }
 
   async createSession(dto: CreateSessionDTO): Promise<AuthSessionResponse> {
@@ -102,6 +120,28 @@ export class SessionService {
     };
   }
 
+  async assertSessionActive(sessionId: string): Promise<void> {
+    if (!sessionId || typeof sessionId !== "string") {
+      throw new UnauthorizedException("Invalid session.");
+    }
+    const session = await this.repository.findById(sessionId);
+    if (!session) {
+      throw new UnauthorizedException("Invalid or expired session.");
+    }
+    if (session.revokedAt) {
+      throw new UnauthorizedException("Session has been revoked.");
+    }
+    if (session.accessExpiresAt.getTime() <= Date.now()) {
+      throw new UnauthorizedException("Access token expired.");
+    }
+    if (session.device && session.device.revokedAt) {
+      throw new UnauthorizedException("Device has been revoked.");
+    }
+    if (session.user && session.user.deletedAt) {
+      throw new UnauthorizedException("Account is no longer active.");
+    }
+  }
+
   async refresh(refreshToken: string): Promise<{
     userId: string;
     deviceId: string;
@@ -125,6 +165,7 @@ export class SessionService {
     // Replay / reuse detection: revoke the entire token family immediately.
     if (existing.revokedAt || existing.replacedBySessionId) {
       await this.repository.revokeSessionFamily(existing.familyId, now);
+      this.notifyRevoked({ kind: "device", userId: existing.userId, deviceId: existing.deviceId });
       throw new UnauthorizedException("Refresh token reuse detected. Session family revoked.");
     }
 
@@ -164,6 +205,7 @@ export class SessionService {
     );
 
     if (!nextSession) {
+      this.notifyRevoked({ kind: "device", userId: existing.userId, deviceId: existing.deviceId });
       throw new UnauthorizedException("Refresh token reuse detected. Session family revoked.");
     }
 
@@ -190,12 +232,14 @@ export class SessionService {
         const principal = await this.authenticate(opts.accessToken);
         if (opts.revokeAllDevices) {
           await this.repository.revokeAllUserSessions(principal.userId, now);
+          this.notifyRevoked({ kind: "user", userId: principal.userId });
           return { status: "logged_out" };
         }
         const session = await this.repository.findById(principal.sessionId);
         if (session) {
           await this.repository.revokeSessionFamily(session.familyId, now);
         }
+        this.notifyRevoked({ kind: "session", sessionId: principal.sessionId });
         return { status: "logged_out" };
       } catch {
         // Fall through to refreshToken if provided
@@ -209,8 +253,10 @@ export class SessionService {
       if (session) {
         if (opts.revokeAllDevices) {
           await this.repository.revokeAllUserSessions(session.userId, now);
+          this.notifyRevoked({ kind: "user", userId: session.userId });
         } else {
           await this.repository.revokeSessionFamily(session.familyId, now);
+          this.notifyRevoked({ kind: "session", sessionId: session.id });
         }
       }
     }
@@ -218,7 +264,8 @@ export class SessionService {
     return { status: "logged_out" };
   }
 
-  revokeDeviceSessions(userId: string, deviceId: string): Promise<void> {
-    return this.repository.revokeDeviceSessions(userId, deviceId);
+  async revokeDeviceSessions(userId: string, deviceId: string): Promise<void> {
+    await this.repository.revokeDeviceSessions(userId, deviceId);
+    this.notifyRevoked({ kind: "device", userId, deviceId });
   }
 }

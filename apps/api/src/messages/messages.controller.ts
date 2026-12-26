@@ -3,7 +3,6 @@ import {
   Controller,
   Delete,
   Get,
-  Optional,
   Param,
   Patch,
   Post,
@@ -26,7 +25,7 @@ import { MessagesService } from "./messages.service";
 export class MessagesController {
   constructor(
     private readonly messages: MessagesService,
-    @Optional() private readonly rateLimit?: RateLimitService
+    private readonly rateLimit: RateLimitService
   ) {}
 
   @Post()
@@ -34,12 +33,10 @@ export class MessagesController {
     @CurrentPrincipal() principal: Principal,
     @Body(new SchemaValidationPipe(parseEnvelope)) body: EncryptedEnvelopeDTO
   ) {
-    if (this.rateLimit) {
-      await this.rateLimit.consume("messages.send", {
-        userId: principal.userId,
-        deviceId: principal.deviceId,
-      });
-    }
+    await this.rateLimit.consume("messages.send", {
+      userId: principal.userId,
+      deviceId: principal.deviceId,
+    });
     return this.messages.storeEncryptedEnvelope(principal.userId, body, principal);
   }
 
@@ -49,12 +46,10 @@ export class MessagesController {
     @Query(new SchemaValidationPipe(parseSyncQuery))
     query: { conversationId: string; afterSeq: number }
   ) {
-    if (this.rateLimit) {
-      await this.rateLimit.consume("messages.sync", {
-        userId: principal.userId,
-        deviceId: principal.deviceId,
-      });
-    }
+    await this.rateLimit.consume("messages.sync", {
+      userId: principal.userId,
+      deviceId: principal.deviceId,
+    });
     return this.messages.syncSince(
       principal.userId,
       query.conversationId,
@@ -71,12 +66,10 @@ export class MessagesController {
     @Body(new SchemaValidationPipe(parseEditEnvelope))
     body: Pick<EncryptedEnvelopeDTO, "ciphertextB64" | "nonceB64" | "authTagB64" | "keyId">
   ) {
-    if (this.rateLimit) {
-      await this.rateLimit.consume("messages.edit", {
-        userId: principal.userId,
-        deviceId: principal.deviceId,
-      });
-    }
+    await this.rateLimit.consume("messages.edit", {
+      userId: principal.userId,
+      deviceId: principal.deviceId,
+    });
     return this.messages.editEncryptedEnvelope(principal.userId, messageId, body, principal);
   }
 
@@ -87,12 +80,10 @@ export class MessagesController {
     @Body(new SchemaValidationPipe(parseTombstoneEnvelope))
     body?: Partial<Pick<EncryptedEnvelopeDTO, "ciphertextB64" | "nonceB64" | "authTagB64" | "keyId">>
   ) {
-    if (this.rateLimit) {
-      await this.rateLimit.consume("messages.delete", {
-        userId: principal.userId,
-        deviceId: principal.deviceId,
-      });
-    }
+    await this.rateLimit.consume("messages.delete", {
+      userId: principal.userId,
+      deviceId: principal.deviceId,
+    });
     return this.messages.tombstoneEncryptedEnvelope(principal.userId, messageId, body, principal);
   }
 }

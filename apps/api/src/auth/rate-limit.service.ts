@@ -90,7 +90,7 @@ const REDIS_ATOMIC_INCR_SCRIPT =
   "local ttl = redis.call('PTTL', KEYS[1]); " +
   "return {c, ttl};";
 
-function encodeRespCommand(args: string[]): string {
+export function encodeRespCommand(args: string[]): string {
   let out = `*${args.length}\r\n`;
   for (const arg of args) {
     const byteLen = Buffer.byteLength(arg, "utf8");
@@ -99,7 +99,7 @@ function encodeRespCommand(args: string[]): string {
   return out;
 }
 
-function parseRespValue(
+export function parseRespValue(
   buf: Buffer,
   offset = 0
 ): { value: unknown; nextOffset: number } | null {
@@ -244,7 +244,8 @@ export class RedisRateLimitStore implements RateLimitStore {
         }
       });
 
-      socket.on("connect", () => {
+      const readyEvent = this.useTls ? "secureConnect" : "connect";
+      socket.on(readyEvent, () => {
         const payload = commands.map(encodeRespCommand).join("");
         socket.write(payload);
       });

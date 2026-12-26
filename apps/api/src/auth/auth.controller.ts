@@ -4,7 +4,6 @@ import {
   ForbiddenException,
   Get,
   Headers,
-  Optional,
   Param,
   Post,
   Req,
@@ -31,8 +30,8 @@ export class AuthController {
   constructor(
     private readonly prisma: PrismaService,
     private readonly sessions: SessionService,
-    @Optional() private readonly devices?: DeviceService,
-    @Optional() private readonly rateLimit?: RateLimitService
+    private readonly devices: DeviceService,
+    private readonly rateLimit: RateLimitService
   ) {}
 
   @Public()
@@ -41,9 +40,7 @@ export class AuthController {
     @Body(new SchemaValidationPipe(parseCreateSessionDTO)) dto: CreateSessionDTO,
     @Req() request?: { ip?: string; socket?: { remoteAddress?: string } }
   ) {
-    if (this.rateLimit) {
-      await this.rateLimit.consume("auth.session", { ip: extractClientIp(request) });
-    }
+    await this.rateLimit.consume("auth.session", { ip: extractClientIp(request) });
     return this.sessions.createSession(dto);
   }
 
@@ -53,9 +50,7 @@ export class AuthController {
     @Body(new SchemaValidationPipe(parseRefreshSessionDTO)) dto: RefreshSessionDTO,
     @Req() request?: { ip?: string; socket?: { remoteAddress?: string } }
   ) {
-    if (this.rateLimit) {
-      await this.rateLimit.consume("auth.refresh", { ip: extractClientIp(request) });
-    }
+    await this.rateLimit.consume("auth.refresh", { ip: extractClientIp(request) });
     return this.sessions.refresh(dto.refreshToken);
   }
 
@@ -66,9 +61,7 @@ export class AuthController {
     @Body(new SchemaValidationPipe(parseLogoutSessionDTO)) dto: LogoutSessionDTO,
     @Req() request?: { ip?: string; socket?: { remoteAddress?: string } }
   ) {
-    if (this.rateLimit) {
-      await this.rateLimit.consume("auth.logout", { ip: extractClientIp(request) });
-    }
+    await this.rateLimit.consume("auth.logout", { ip: extractClientIp(request) });
     const accessToken = extractBearerToken(authorization) ?? undefined;
     return this.sessions.logout({
       accessToken,
@@ -82,9 +75,7 @@ export class AuthController {
     @CurrentPrincipal() principal: Principal,
     @Param("userId", new SchemaValidationPipe((v) => parseUuidParam(v, "userId"))) userId: string
   ) {
-    if (this.devices) {
-      await this.devices.assertActiveDevice(principal);
-    }
+    await this.devices.assertActiveDevice(principal);
     if (principal.userId !== userId) {
       throw new ForbiddenException("Cannot access another user's devices.");
     }

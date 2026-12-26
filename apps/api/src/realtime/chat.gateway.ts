@@ -1,6 +1,5 @@
 import {
   ForbiddenException,
-  Optional,
   ServiceUnavailableException,
 } from "@nestjs/common";
 import {
@@ -58,8 +57,18 @@ export class ChatGateway implements OnGatewayConnection {
     private readonly prisma: PrismaService,
     private readonly sessions: SessionService,
     private readonly devices: DeviceService,
-    @Optional() private readonly rateLimit?: RateLimitService
-  ) {}
+    private readonly rateLimit: RateLimitService
+  ) {
+    this.sessions.registerRevocationListener?.((event) => {
+      if (event.kind === "user") {
+        this.disconnectUserSockets(event.userId);
+      } else if (event.kind === "device") {
+        this.disconnectDeviceSockets(event.userId, event.deviceId);
+      } else if (event.kind === "session") {
+        this.disconnectSessionSockets(event.sessionId);
+      }
+    });
+  }
 
   private getPrincipal(client: Socket): Principal | null {
     const candidate = client.data?.principal as Principal | undefined;
@@ -67,6 +76,16 @@ export class ChatGateway implements OnGatewayConnection {
       return null;
     }
     return candidate;
+  }
+
+  private async verifySocketSession(client: Socket, principal: Principal): Promise<boolean> {
+    try {
+      await this.sessions.assertSessionActive(principal.sessionId);
+      return true;
+    } catch {
+      client.disconnect(true);
+      return false;
+    }
   }
 
   async handleConnection(client: Socket): Promise<void> {
@@ -81,7 +100,8 @@ export class ChatGateway implements OnGatewayConnection {
       await this.devices.assertActiveDevice(principal);
       client.data.principal = principal;
       client.join(`user:${principal.userId}`);
-      client.join(`device:${principal.deviceId}`);
+      client.join(`device:${principal.userId}:${principal.deviceId}`);
+      client.join(`session:${principal.sessionId}`);
     } catch {
       client.disconnect(true);
     }
@@ -105,6 +125,10 @@ export class ChatGateway implements OnGatewayConnection {
     const principal = this.getPrincipal(client);
     if (!principal) {
       client.disconnect(true);
+      return { error: "unauthorized" };
+    }
+
+    if (!(await this.verifySocketSession(client, principal))) {
       return { error: "unauthorized" };
     }
 
@@ -138,8 +162,22 @@ export class ChatGateway implements OnGatewayConnection {
     this.server.to(`user:${userId}`).emit("device.revoked", { userId, deviceId });
   }
 
-  disconnectDeviceSockets(_userId: string, deviceId: string) {
-    const room = this.server.in?.(`device:${deviceId}`);
+  disconnectDeviceSockets(userId: string, deviceId: string) {
+    const room = this.server?.in?.(`device:${userId}:${deviceId}`);
+    if (room && typeof room.disconnectSockets === "function") {
+      room.disconnectSockets(true);
+    }
+  }
+
+  disconnectSessionSockets(sessionId: string) {
+    const room = this.server?.in?.(`session:${sessionId}`);
+    if (room && typeof room.disconnectSockets === "function") {
+      room.disconnectSockets(true);
+    }
+  }
+
+  disconnectUserSockets(userId: string) {
+    const room = this.server?.in?.(`user:${userId}`);
     if (room && typeof room.disconnectSockets === "function") {
       room.disconnectSockets(true);
     }
@@ -167,21 +205,23 @@ export class ChatGateway implements OnGatewayConnection {
       return { error: "unauthorized" };
     }
 
-    if (this.rateLimit) {
-      try {
-        await this.rateLimit.consume("messages.send", {
-          userId: principal.userId,
-          deviceId: principal.deviceId,
-        });
-      } catch (err) {
-        if (err instanceof RateLimitExceededException) {
-          return { error: "rate_limited", retryAfterSeconds: err.retryAfterSeconds };
-        }
-        if (err instanceof ServiceUnavailableException) {
-          return { error: "service_unavailable" };
-        }
-        throw err;
+    if (!(await this.verifySocketSession(client, principal))) {
+      return { error: "unauthorized" };
+    }
+
+    try {
+      await this.rateLimit.consume("messages.send", {
+        userId: principal.userId,
+        deviceId: principal.deviceId,
+      });
+    } catch (err) {
+      if (err instanceof RateLimitExceededException) {
+        return { error: "rate_limited", retryAfterSeconds: err.retryAfterSeconds };
       }
+      if (err instanceof ServiceUnavailableException) {
+        return { error: "service_unavailable" };
+      }
+      throw err;
     }
 
     try {
@@ -245,22 +285,24 @@ export class ChatGateway implements OnGatewayConnection {
       return { error: "unauthorized" };
     }
 
+    if (!(await this.verifySocketSession(client, principal))) {
+      return { error: "unauthorized" };
+    }
+
     if (payload.userId !== principal.userId) {
       return { error: "forbidden" };
     }
 
-    if (this.rateLimit) {
-      try {
-        await this.rateLimit.consume("typing", {
-          userId: principal.userId,
-          deviceId: principal.deviceId,
-        });
-      } catch (err) {
-        if (err instanceof RateLimitExceededException) {
-          return { error: "rate_limited", retryAfterSeconds: err.retryAfterSeconds };
-        }
-        return { error: "service_unavailable" };
+    try {
+      await this.rateLimit.consume("typing", {
+        userId: principal.userId,
+        deviceId: principal.deviceId,
+      });
+    } catch (err) {
+      if (err instanceof RateLimitExceededException) {
+        return { error: "rate_limited", retryAfterSeconds: err.retryAfterSeconds };
       }
+      return { error: "service_unavailable" };
     }
 
     try {

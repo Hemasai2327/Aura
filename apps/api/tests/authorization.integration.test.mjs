@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   ForbiddenException,
+  NotFoundException,
   ServiceUnavailableException,
   UnauthorizedException,
 } from "@nestjs/common";
@@ -207,16 +208,30 @@ function createAuthzHarness() {
     [VALID_TOKEN_EVE, { userId: UUID.eve, deviceId: UUID.devEve1, sessionId: UUID.sessEve }],
   ]);
 
+  const revokedSessionIds = new Set();
+  const revocationListeners = [];
+
   const sessionService = {
     authenticate: async (token) => {
       const principal = tokenPrincipals.get(token);
-      if (!principal) {
+      if (!principal || revokedSessionIds.has(principal.sessionId)) {
         throw new UnauthorizedException("Invalid or revoked session.");
       }
       return { ...principal };
     },
+    assertSessionActive: async (sessionId) => {
+      if (revokedSessionIds.has(sessionId)) {
+        throw new UnauthorizedException("Session has been revoked.");
+      }
+    },
+    registerRevocationListener: (listener) => {
+      revocationListeners.push(listener);
+    },
     revokeDeviceSessions: async (userId, deviceId) => {
       revokedSessions.push({ userId, deviceId });
+      for (const listener of revocationListeners) {
+        listener({ kind: "device", userId, deviceId });
+      }
     },
   };
 
@@ -248,7 +263,7 @@ function createAuthzHarness() {
   gateway.server = mockServer;
 
   return {
-    state: { devices, members, blocks, envelopes, reports, invites, moods, revokedSessions, emitted, disconnectedRooms, leftRooms },
+    state: { devices, members, blocks, envelopes, reports, invites, moods, revokedSessions, revokedSessionIds, emitted, disconnectedRooms, leftRooms },
     prisma,
     sessionService,
     deviceService,
@@ -448,7 +463,9 @@ test("revoked session and revoked device sockets are rejected and disconnected",
 
   assert.deepEqual(h.state.revokedSessions, [{ userId: UUID.alice, deviceId: UUID.devAlice2 }]);
   assert.equal(
-    h.state.disconnectedRooms.some((d) => d.room === `device:${UUID.devAlice2}` && d.close === true),
+    h.state.disconnectedRooms.some(
+      (d) => d.room === `device:${UUID.alice}:${UUID.devAlice2}` && d.close === true
+    ),
     true
   );
   assert.equal(
@@ -583,4 +600,47 @@ test("sensitive operation fails closed when rate-limit backend errors", async ()
     expiresAt: new Date(Date.now() + 60_000).toISOString(),
   });
   assert.equal(moodRes.status, "updated");
+});
+
+test("cross-account revokeDevice returns 404 with zero side effects and deleteAccount disconnects user sockets", async () => {
+  const h = createAuthzHarness();
+  const alicePrincipal = { userId: UUID.alice, deviceId: UUID.devAlice1, sessionId: UUID.sessAlice };
+  const privacy = new PrivacyController(
+    h.prisma,
+    h.gateway,
+    h.sessionService,
+    h.deviceService,
+    h.rateLimitService
+  );
+
+  // Alice tries to revoke Bob's device => 404, ZERO side effects
+  await assert.rejects(() => privacy.revokeDevice(alicePrincipal, UUID.devBob1), NotFoundException);
+  assert.equal(h.state.revokedSessions.length, 0);
+  assert.equal(h.state.emitted.length, 0);
+  assert.equal(h.state.disconnectedRooms.length, 0);
+  assert.equal(
+    h.state.devices.find((d) => d.id === UUID.devBob1).revokedAt,
+    null,
+    "Bob's device must remain active"
+  );
+
+  // Socket joins user, owner-scoped device, and session rooms
+  const aliceSocket = createMockSocket({ auth: { accessToken: VALID_TOKEN_ALICE } });
+  await h.gateway.handleConnection(aliceSocket);
+  assert.ok(aliceSocket.joined.includes(`user:${UUID.alice}`));
+  assert.ok(aliceSocket.joined.includes(`device:${UUID.alice}:${UUID.devAlice1}`));
+  assert.ok(aliceSocket.joined.includes(`session:${UUID.sessAlice}`));
+
+  // Revoking session disconnects socket on next action (join / send / typing)
+  h.state.revokedSessionIds.add(UUID.sessAlice);
+  const joinRes = await h.gateway.handleJoin(aliceSocket, { conversationId: UUID.conv1 });
+  assert.equal(joinRes.error, "unauthorized");
+  assert.equal(aliceSocket.disconnected, true);
+
+  // Account deletion disconnects all user sockets
+  await privacy.deleteAccount(alicePrincipal);
+  assert.equal(
+    h.state.disconnectedRooms.some((d) => d.room === `user:${UUID.alice}` && d.close === true),
+    true
+  );
 });

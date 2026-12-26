@@ -68,6 +68,9 @@ export class SanitizedExceptionFilter implements ExceptionFilter {
           error: typeof record.error === "string" ? record.error : HttpStatus[status] ?? "Error",
           message: typeof record.message === "string" ? record.message : "Request failed.",
           ...(Array.isArray(record.issues) ? { issues: record.issues } : {}),
+          ...(typeof record.retryAfterSeconds === "number"
+            ? { retryAfterSeconds: record.retryAfterSeconds }
+            : {}),
         });
         return;
       }

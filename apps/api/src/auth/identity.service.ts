@@ -300,14 +300,15 @@ export class LocalFakeIdentityVerifier implements IdentityVerifier {
 
 @Injectable()
 export class IdentityService implements IdentityVerifier {
-  private readonly verifier: IdentityVerifier;
+  private verifier: IdentityVerifier;
 
-  constructor(verifier?: IdentityVerifier) {
-    if (verifier) {
-      this.verifier = verifier;
-      return;
-    }
+  static withVerifier(verifier: IdentityVerifier): IdentityService {
+    const instance = Object.create(IdentityService.prototype) as IdentityService;
+    instance.verifier = verifier;
+    return instance;
+  }
 
+  constructor() {
     const auraEnv = (process.env.AURA_ENV?.trim() ||
       process.env.NODE_ENV?.trim() ||
       "development") as DeploymentEnvironment;
