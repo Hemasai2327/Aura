@@ -411,31 +411,59 @@ export function parseInviteTokenParam(input: unknown): string {
   return input;
 }
 
-const SYNC_QUERY_KEYS = new Set(["conversationId", "afterSeq"]);
+const NON_NEGATIVE_INT_REGEX = /^\d+$/;
+const SYNC_QUERY_KEYS = new Set(["conversationId", "afterSeq", "limit"]);
 
-export function parseSyncQuery(input: unknown): { conversationId: string; afterSeq: number } {
+function parseStrictNonNegativeInt(value: unknown, path: string): number {
+  let raw: number;
+  if (typeof value === "string") {
+    if (!NON_NEGATIVE_INT_REGEX.test(value)) {
+      throw new SchemaValidationError("Validation failed.", [
+        `Expected non-negative integer at "${path}"`,
+      ]);
+    }
+    raw = Number(value);
+  } else if (typeof value === "number") {
+    raw = value;
+  } else {
+    throw new SchemaValidationError("Validation failed.", [
+      `Expected non-negative integer at "${path}"`,
+    ]);
+  }
+  if (!Number.isInteger(raw) || raw < 0 || raw > Number.MAX_SAFE_INTEGER) {
+    throw new SchemaValidationError("Validation failed.", [
+      `Expected non-negative integer at "${path}"`,
+    ]);
+  }
+  return raw;
+}
+
+export function parseSyncQuery(input: unknown): {
+  conversationId: string;
+  afterSeq: number;
+  limit: number;
+} {
   assertPlainObject(input, "query");
   rejectUnknownKeys(input, SYNC_QUERY_KEYS);
 
   const conversationId = parseUuid(input.conversationId, "conversationId");
-  let afterSeq = 0;
-  if (input.afterSeq !== undefined) {
-    const raw =
-      typeof input.afterSeq === "string" ? Number(input.afterSeq) : input.afterSeq;
-    if (
-      typeof raw !== "number" ||
-      !Number.isInteger(raw) ||
-      raw < 0 ||
-      raw > Number.MAX_SAFE_INTEGER
-    ) {
+  const afterSeq =
+    input.afterSeq !== undefined
+      ? parseStrictNonNegativeInt(input.afterSeq, "afterSeq")
+      : 0;
+
+  let limit = 50;
+  if (input.limit !== undefined) {
+    const parsedLimit = parseStrictNonNegativeInt(input.limit, "limit");
+    if (parsedLimit < 1 || parsedLimit > 100) {
       throw new SchemaValidationError("Validation failed.", [
-        'Expected non-negative integer at "afterSeq"',
+        'Expected integer between 1 and 100 at "limit"',
       ]);
     }
-    afterSeq = raw;
+    limit = parsedLimit;
   }
 
-  return { conversationId, afterSeq };
+  return { conversationId, afterSeq, limit };
 }
 
 const CONVERSATION_LIST_QUERY_KEYS = new Set(["cursor", "limit"]);

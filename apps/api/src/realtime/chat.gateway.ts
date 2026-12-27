@@ -1,5 +1,6 @@
 import {
   ForbiddenException,
+  Optional,
   ServiceUnavailableException,
 } from "@nestjs/common";
 import {
@@ -12,6 +13,7 @@ import {
 } from "@nestjs/websockets";
 import type { Server, Socket } from "socket.io";
 import {
+  type MessageEventDTO,
   parseEnvelope,
   parseSocketJoinPayload,
   parseSocketTypingPayload,
@@ -28,6 +30,7 @@ import { SessionService } from "../auth/session.service";
 import { isSocketOriginAllowed } from "../config/env";
 import { MessagesService } from "../messages/messages.service";
 import { PrismaService } from "../prisma.service";
+import { OutboxWorker } from "./outbox-worker";
 
 function extractSocketAccessToken(client: Socket): string | null {
   const authToken = client.handshake.auth?.accessToken;
@@ -57,8 +60,14 @@ export class ChatGateway implements OnGatewayConnection {
     private readonly prisma: PrismaService,
     private readonly sessions: SessionService,
     private readonly devices: DeviceService,
-    private readonly rateLimit: RateLimitService
+    private readonly rateLimit: RateLimitService,
+    @Optional() private readonly outboxWorker?: OutboxWorker
   ) {
+    this.outboxWorker?.setPublisherIfUnset({
+      publish: async (conversationId, event) => {
+        this.publishMessageEvent(conversationId, event);
+      },
+    });
     this.sessions.registerRevocationListener?.((event) => {
       if (event.kind === "user") {
         this.disconnectUserSockets(event.userId);
@@ -68,6 +77,10 @@ export class ChatGateway implements OnGatewayConnection {
         this.disconnectSessionSockets(event.sessionId);
       }
     });
+  }
+
+  publishMessageEvent(conversationId: string, event: MessageEventDTO): void {
+    this.server?.to?.(`conv:${conversationId}`)?.emit?.("message.event", event);
   }
 
   private getPrincipal(client: Socket): Principal | null {
@@ -242,19 +255,12 @@ export class ChatGateway implements OnGatewayConnection {
     try {
       this.devices.assertSenderDeviceMatches(principal, dto.senderDeviceId);
       await this.devices.authorizeConversation(principal, dto.conversationId, "send");
-      const envelope = await this.messages.storeEncryptedEnvelope(
-        principal.userId,
-        dto,
-        principal
-      );
-      client.emit("message.accepted", {
-        clientMsgId: envelope.clientMsgId,
-        messageId: envelope.id,
-        serverSeq: envelope.serverSeq,
-        createdAt: envelope.createdAt,
-      });
-      this.server.to(`conv:${dto.conversationId}`).emit("message.received", envelope);
-      return { accepted: true };
+      const ack = await this.messages.submitMessage(principal, dto);
+      client.emit("message.accepted", ack);
+      if (this.outboxWorker) {
+        await this.outboxWorker.publishPendingEvents().catch(() => {});
+      }
+      return { accepted: true, ...ack };
     } catch (err) {
       if (err instanceof ForbiddenException) {
         return { error: "forbidden" };

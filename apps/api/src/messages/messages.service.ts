@@ -8,6 +8,7 @@ import {
 import type {
   EncryptedEnvelopeDTO,
   MessageAck,
+  MessageSyncResponse,
   ServerMessageEnvelope,
 } from "@aura/contracts";
 import { assertZeroPlaintextPayload } from "@aura/crypto";
@@ -310,13 +311,11 @@ export class MessagesService {
     };
   }
 
-  async syncSince(
+  private async authorizeSync(
     userId: string,
     conversationId: string,
-    afterSeq: number,
-    limit = 50,
     principal?: Principal
-  ): Promise<ServerMessageEnvelope[]> {
+  ): Promise<void> {
     if (principal) {
       if (principal.userId !== userId) {
         throw new ForbiddenException(
@@ -332,6 +331,27 @@ export class MessagesService {
         throw new ForbiddenException("Not a member of this conversation.");
       }
     }
+  }
+
+  async syncEventsSince(
+    userId: string,
+    conversationId: string,
+    afterSeq: number,
+    limit = 50,
+    principal?: Principal
+  ): Promise<MessageSyncResponse> {
+    await this.authorizeSync(userId, conversationId, principal);
+    return this.messageEvents.listEventsSince(conversationId, afterSeq, limit);
+  }
+
+  async syncSince(
+    userId: string,
+    conversationId: string,
+    afterSeq: number,
+    limit = 50,
+    principal?: Principal
+  ): Promise<ServerMessageEnvelope[]> {
+    await this.authorizeSync(userId, conversationId, principal);
 
     const rows = await this.prisma.messageEnvelope.findMany({
       where: { conversationId, serverSeq: { gt: afterSeq } },

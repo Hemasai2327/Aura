@@ -44,17 +44,17 @@ export class MessagesController {
   async sync(
     @CurrentPrincipal() principal: Principal,
     @Query(new SchemaValidationPipe(parseSyncQuery))
-    query: { conversationId: string; afterSeq: number }
+    query: { conversationId: string; afterSeq: number; limit?: number }
   ) {
     await this.rateLimit.consume("messages.sync", {
       userId: principal.userId,
       deviceId: principal.deviceId,
     });
-    return this.messages.syncSince(
+    return this.messages.syncEventsSince(
       principal.userId,
       query.conversationId,
       query.afterSeq,
-      50,
+      query.limit ?? 50,
       principal
     );
   }

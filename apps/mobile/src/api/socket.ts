@@ -2,6 +2,7 @@ import { io, type Socket } from "socket.io-client";
 import type {
   DecryptedMessagePayload,
   EncryptedEnvelopeDTO,
+  MessageEventDTO,
   ServerMessageEnvelope,
 } from "@aura/contracts";
 import { AlphaEnvelopeAdapter } from "@aura/crypto";
@@ -24,6 +25,7 @@ export class AuraRealtimeClient {
     localPrivateKeyB64: string,
     handlers: {
       onMessage: (event: RealtimeMessageEvent) => void;
+      onMessageEvent?: (event: MessageEventDTO) => void;
       onDeviceRevoked?: (deviceId: string) => void;
     }
   ): void {
@@ -70,6 +72,10 @@ export class AuraRealtimeClient {
           // Ignore envelopes encrypted for another device key
         }
       })();
+    });
+
+    this.socket.on("message.event", (evt: MessageEventDTO) => {
+      handlers.onMessageEvent?.(evt);
     });
 
     this.socket.on("device.revoked", (evt: { userId: string; deviceId: string }) => {

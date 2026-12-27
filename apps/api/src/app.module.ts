@@ -17,6 +17,7 @@ import { MoodsController } from "./moods/moods.controller";
 import { PrismaService } from "./prisma.service";
 import { PrivacyController } from "./privacy/privacy.controller";
 import { ChatGateway } from "./realtime/chat.gateway";
+import { OutboxWorker } from "./realtime/outbox-worker";
 
 @Module({
   controllers: [
@@ -37,6 +38,7 @@ import { ChatGateway } from "./realtime/chat.gateway";
     RateLimitService,
     MessageEventsService,
     MessagesService,
+    OutboxWorker,
     ChatGateway,
     {
       provide: APP_GUARD,
