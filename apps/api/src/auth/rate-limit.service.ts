@@ -39,6 +39,8 @@ export const DEFAULT_RATE_LIMIT_POLICIES: Record<string, RateLimitPolicy> = {
   "messages.edit": { limit: 30, windowMs: 60_000, failClosed: true },
   "messages.delete": { limit: 30, windowMs: 60_000, failClosed: true },
   "messages.sync": { limit: 120, windowMs: 60_000, failClosed: false },
+  "messages.receipt": { limit: 120, windowMs: 60_000, failClosed: false },
+  "messages.clarify": { limit: 1, windowMs: 30_000, failClosed: true },
   typing: { limit: 30, windowMs: 10_000, failClosed: false },
   "reports.create": { limit: 10, windowMs: 300_000, failClosed: true },
   "account.delete": { limit: 5, windowMs: 300_000, failClosed: true },

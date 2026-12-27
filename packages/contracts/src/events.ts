@@ -34,3 +34,17 @@ export interface MessageSyncResponse {
   latestEventSeq: number;
   resyncRequired: boolean;
 }
+
+export type ReceiptStatus = "delivered" | "read";
+
+export interface RecordReceiptDTO {
+  status: ReceiptStatus;
+  shareReadReceipts?: boolean;
+}
+
+export interface MessageReceiptResponse {
+  messageId: string;
+  status: ReceiptStatus | "suppressed";
+  shared: boolean;
+  updatedAt?: string;
+}

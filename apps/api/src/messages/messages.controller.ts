@@ -11,10 +11,12 @@ import {
 import {
   parseEditEnvelope,
   parseEnvelope,
+  parseRecordReceiptDTO,
   parseSyncQuery,
   parseTombstoneEnvelope,
   parseUuidParam,
   type EncryptedEnvelopeDTO,
+  type RecordReceiptDTO,
 } from "@aura/contracts";
 import { CurrentPrincipal, type Principal } from "../auth/principal";
 import { RateLimitService } from "../auth/rate-limit.service";
@@ -85,5 +87,23 @@ export class MessagesController {
       deviceId: principal.deviceId,
     });
     return this.messages.tombstoneEncryptedEnvelope(principal.userId, messageId, body, principal);
+  }
+
+  @Post(":id/receipt")
+  async receipt(
+    @CurrentPrincipal() principal: Principal,
+    @Param("id", new SchemaValidationPipe((v) => parseUuidParam(v, "id"))) messageId: string,
+    @Body(new SchemaValidationPipe(parseRecordReceiptDTO)) body: RecordReceiptDTO
+  ) {
+    await this.rateLimit.consume("messages.receipt", {
+      userId: principal.userId,
+      deviceId: principal.deviceId,
+    });
+    return this.messages.recordReceipt(
+      principal,
+      messageId,
+      body.status,
+      body.shareReadReceipts
+    );
   }
 }

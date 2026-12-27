@@ -2,7 +2,7 @@ import { ForbiddenException, Injectable, UnauthorizedException } from "@nestjs/c
 import { PrismaService } from "../prisma.service";
 import type { Principal } from "./principal";
 
-export type ConversationAction = "join" | "send" | "sync" | "typing" | "edit" | "delete";
+export type ConversationAction = "join" | "send" | "sync" | "typing" | "edit" | "delete" | "receipt";
 
 @Injectable()
 export class DeviceService {

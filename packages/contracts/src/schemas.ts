@@ -4,6 +4,8 @@ import type {
   EncryptedMoodUpdateDTO,
   LogoutSessionDTO,
   MoodVisibility,
+  ReceiptStatus,
+  RecordReceiptDTO,
   RefreshSessionDTO,
   RegisterDTO,
   ReportAbuseDTO,
@@ -686,4 +688,33 @@ export function parseLogoutSessionDTO(input: unknown): LogoutSessionDTO {
     out.revokeAllDevices = input.revokeAllDevices;
   }
   return out;
+}
+
+export const ALLOWED_RECEIPT_STATUSES: readonly ReceiptStatus[] = [
+  "delivered",
+  "read",
+] as const;
+
+const RECORD_RECEIPT_KEYS = new Set(["status", "shareReadReceipts"]);
+
+export function parseRecordReceiptDTO(input: unknown): RecordReceiptDTO {
+  assertPlainObject(input, "receipt");
+  assertMaxEnvelopeSize(input, MAX_REQUEST_BODY_BYTES);
+  rejectUnknownKeys(input, RECORD_RECEIPT_KEYS);
+
+  const status = parseEnum(input.status, ALLOWED_RECEIPT_STATUSES, "status");
+  let shareReadReceipts: boolean | undefined;
+  if (input.shareReadReceipts !== undefined) {
+    if (typeof input.shareReadReceipts !== "boolean") {
+      throw new SchemaValidationError("Validation failed.", [
+        'Expected boolean at "shareReadReceipts"',
+      ]);
+    }
+    shareReadReceipts = input.shareReadReceipts;
+  }
+
+  return {
+    status,
+    ...(shareReadReceipts !== undefined ? { shareReadReceipts } : {}),
+  };
 }

@@ -8,7 +8,9 @@ import {
 import type {
   EncryptedEnvelopeDTO,
   MessageAck,
+  MessageReceiptResponse,
   MessageSyncResponse,
+  ReceiptStatus,
   ServerMessageEnvelope,
 } from "@aura/contracts";
 import { assertZeroPlaintextPayload } from "@aura/crypto";
@@ -576,6 +578,86 @@ export class MessagesService {
     });
 
     return { id: messageId, status: "tombstoned" };
+  }
+
+  async recordReceipt(
+    principal: Principal,
+    messageId: string,
+    status: ReceiptStatus,
+    shareReadReceipts = true
+  ): Promise<MessageReceiptResponse> {
+    // Enforce active device BEFORE revealing whether messageId exists
+    await this.devices.assertActiveDevice(principal);
+
+    const existing = await this.prisma.messageEnvelope.findUnique({
+      where: { id: messageId },
+    });
+    if (!existing) {
+      throw new NotFoundException("Message envelope not found.");
+    }
+
+    await this.devices.authorizeConversation(
+      principal,
+      existing.conversationId,
+      "receipt"
+    );
+
+    if (existing.senderUserId === principal.userId) {
+      throw new ForbiddenException("Cannot record a receipt on your own message.");
+    }
+
+    if (status === "read" && shareReadReceipts === false) {
+      return {
+        messageId,
+        status: "suppressed",
+        shared: false,
+      };
+    }
+
+    const currentReceipt = await this.prisma.messageReceipt.findUnique({
+      where: {
+        messageId_userId: {
+          messageId,
+          userId: principal.userId,
+        },
+      },
+    });
+
+    // Enforce monotonic delivered -> read transition (never downgrade read to delivered)
+    if (currentReceipt && currentReceipt.status === "read" && status === "delivered") {
+      return {
+        messageId,
+        status: "read",
+        shared: true,
+        updatedAt: currentReceipt.updatedAt.toISOString(),
+      };
+    }
+
+    const saved = await this.prisma.messageReceipt.upsert({
+      where: {
+        messageId_userId: {
+          messageId,
+          userId: principal.userId,
+        },
+      },
+      create: {
+        messageId,
+        userId: principal.userId,
+        status,
+        updatedAt: new Date(),
+      },
+      update: {
+        status,
+        updatedAt: new Date(),
+      },
+    });
+
+    return {
+      messageId,
+      status: saved.status as ReceiptStatus,
+      shared: true,
+      updatedAt: saved.updatedAt.toISOString(),
+    };
   }
 
   private toServerDTO(row: EnvelopeRow): ServerMessageEnvelope {
