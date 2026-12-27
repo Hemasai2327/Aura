@@ -318,12 +318,16 @@ export function parseRegisterDTO(input: unknown): RegisterDTO {
   };
 }
 
+export const MAX_MOOD_EXPIRY_MS = 8 * 60 * 60 * 1000; // 8 hours
+const MAX_MOOD_RECIPIENTS = 100;
+
 const MOOD_UPDATE_KEYS = new Set([
   "visibility",
   "visibilityKeyId",
   "ciphertextB64",
   "nonceB64",
   "expiresAt",
+  "allowedRecipientIds",
 ]);
 
 export function parseEncryptedMoodUpdateDTO(input: unknown): EncryptedMoodUpdateDTO {
@@ -331,12 +335,51 @@ export function parseEncryptedMoodUpdateDTO(input: unknown): EncryptedMoodUpdate
   assertMaxEnvelopeSize(input, MAX_ENCRYPTED_ENVELOPE_BYTES);
   rejectUnknownKeys(input, MOOD_UPDATE_KEYS);
 
+  const visibility = parseEnum(input.visibility, ALLOWED_MOOD_VISIBILITIES, "visibility");
+  const expiresAt = parseIsoDatetime(input.expiresAt, "expiresAt");
+  const expiresMs = Date.parse(expiresAt);
+  const now = Date.now();
+  if (expiresMs <= now) {
+    throw new SchemaValidationError("Mood expiry must be in the future.", [
+      'Expected future timestamp at "expiresAt"',
+    ]);
+  }
+  if (expiresMs > now + MAX_MOOD_EXPIRY_MS) {
+    throw new SchemaValidationError("Mood expiry cannot exceed 8 hours.", [
+      'Expiry exceeds maximum 8-hour window at "expiresAt"',
+    ]);
+  }
+
+  let allowedRecipientIds: string[] | undefined;
+  if (input.allowedRecipientIds !== undefined) {
+    if (!Array.isArray(input.allowedRecipientIds)) {
+      throw new SchemaValidationError("Validation failed.", [
+        'Expected array of UUIDs at "allowedRecipientIds"',
+      ]);
+    }
+    if (input.allowedRecipientIds.length > MAX_MOOD_RECIPIENTS) {
+      throw new SchemaValidationError("Validation failed.", [
+        `Expected at most ${MAX_MOOD_RECIPIENTS} items at "allowedRecipientIds"`,
+      ]);
+    }
+    allowedRecipientIds = input.allowedRecipientIds.map((item, idx) =>
+      parseUuid(item, `allowedRecipientIds[${idx}]`)
+    );
+    if (visibility === "only_me" && allowedRecipientIds.length > 0) {
+      throw new SchemaValidationError(
+        'allowedRecipientIds must be empty when visibility is "only_me".',
+        ['Non-empty "allowedRecipientIds" is not allowed when visibility is "only_me"']
+      );
+    }
+  }
+
   return {
-    visibility: parseEnum(input.visibility, ALLOWED_MOOD_VISIBILITIES, "visibility"),
+    visibility,
     visibilityKeyId: parseKeyId(input.visibilityKeyId, "visibilityKeyId"),
     ciphertextB64: parseBase64(input.ciphertextB64, "ciphertextB64"),
     nonceB64: parseBase64(input.nonceB64, "nonceB64", { minLength: 4, maxLength: 128 }),
-    expiresAt: parseIsoDatetime(input.expiresAt, "expiresAt"),
+    expiresAt,
+    ...(allowedRecipientIds !== undefined ? { allowedRecipientIds } : {}),
   };
 }
 

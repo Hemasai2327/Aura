@@ -76,6 +76,7 @@ export interface EncryptedMoodUpdateDTO {
   ciphertextB64: string;
   nonceB64: string;
   expiresAt: string;
+  allowedRecipientIds?: string[];
 }
 
 export interface ReportAbuseDTO {

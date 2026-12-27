@@ -16,6 +16,7 @@ import { MessageEventsService } from "../dist/messages/message-events.service.js
 import { MessagesService } from "../dist/messages/messages.service.js";
 import { MessagesController } from "../dist/messages/messages.controller.js";
 import { PrivacyController } from "../dist/privacy/privacy.controller.js";
+import { ReportService } from "../dist/privacy/report.service.js";
 import { InvitesController } from "../dist/invites/invites.controller.js";
 import { MoodsController } from "../dist/moods/moods.controller.js";
 import { ChatGateway } from "../dist/realtime/chat.gateway.js";
@@ -180,6 +181,12 @@ function createAuthzHarness() {
       },
     },
     user: {
+      findUnique: async ({ where }) => {
+        if (where.id === UUID.alice || where.id === UUID.bob || where.id === UUID.eve) {
+          return { id: where.id, deletedAt: null };
+        }
+        return null;
+      },
       delete: async () => ({ id: UUID.alice }),
     },
     messageEvent: {
@@ -192,6 +199,7 @@ function createAuthzHarness() {
     },
     $transaction: async (fn) => {
       const tx = {
+        encryptedMoodEnvelope: prisma.encryptedMoodEnvelope,
         conversation: {
           update: async ({ data }) => {
             if (data.nextSeq?.increment) nextSeq += data.nextSeq.increment;
@@ -478,7 +486,8 @@ test("blocked pair rejoin and send are denied", async () => {
     h.gateway,
     h.sessionService,
     h.deviceService,
-    h.rateLimitService
+    h.rateLimitService,
+    new ReportService(h.prisma)
   );
   await privacy.blockUser(alicePrincipal, UUID.bob);
 
@@ -524,7 +533,8 @@ test("revoked session and revoked device sockets are rejected and disconnected",
     h.gateway,
     h.sessionService,
     h.deviceService,
-    h.rateLimitService
+    h.rateLimitService,
+    new ReportService(h.prisma)
   );
   await privacy.revokeDevice(alicePrincipal, UUID.devAlice2);
 
@@ -594,7 +604,8 @@ test("over-limit requests are denied (429 / socket rate_limited) with no side ef
     gateway,
     h.sessionService,
     h.deviceService,
-    strictRateLimit
+    strictRateLimit,
+    new ReportService(h.prisma)
   );
   await privacy.reportAbuse(alicePrincipal, { reportedUserId: UUID.bob, reason: "spam" });
   await assert.rejects(
@@ -644,7 +655,8 @@ test("sensitive operation fails closed when rate-limit backend errors", async ()
     h.gateway,
     h.sessionService,
     h.deviceService,
-    failingRateLimit
+    failingRateLimit,
+    new ReportService(h.prisma)
   );
   await assert.rejects(
     () => privacy.reportAbuse(alicePrincipal, { reportedUserId: UUID.bob, reason: "abuse" }),
@@ -660,7 +672,7 @@ test("sensitive operation fails closed when rate-limit backend errors", async ()
   // Non-sensitive mood update fails open when store errors
   const moods = new MoodsController(h.prisma, h.deviceService, failingRateLimit);
   const moodRes = await moods.updateMood(alicePrincipal, {
-    visibility: "mutual_only",
+    visibility: "accepted_contacts",
     visibilityKeyId: "vis-1",
     ciphertextB64: "Y3Q=",
     nonceB64: "bm9uY2U=",
@@ -677,7 +689,8 @@ test("cross-account revokeDevice returns 404 with zero side effects and deleteAc
     h.gateway,
     h.sessionService,
     h.deviceService,
-    h.rateLimitService
+    h.rateLimitService,
+    new ReportService(h.prisma)
   );
 
   // Alice tries to revoke Bob's device => 404, ZERO side effects

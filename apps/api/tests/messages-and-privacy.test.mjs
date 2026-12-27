@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { MessageEventsService } from "../dist/messages/message-events.service.js";
 import { MessagesService } from "../dist/messages/messages.service.js";
 import { PrivacyController } from "../dist/privacy/privacy.controller.js";
+import { ReportService } from "../dist/privacy/report.service.js";
 import { AuthController } from "../dist/auth/auth.controller.js";
 import { DeviceService } from "../dist/auth/device.service.js";
 import { InMemoryRateLimitStore, RateLimitService } from "../dist/auth/rate-limit.service.js";
@@ -254,7 +255,14 @@ test("PrivacyController evicts blocked pair sockets and broadcasts device.revoke
     revokedAt: null,
   });
 
-  const controller = new PrivacyController(prisma, mockGateway, sessions, devices, rateLimit);
+  const controller = new PrivacyController(
+    prisma,
+    mockGateway,
+    sessions,
+    devices,
+    rateLimit,
+    new ReportService(prisma)
+  );
   const ananyaPrincipal = { userId: "u-ananya", deviceId: "dev-ananya", sessionId: "sess-ananya" };
   await controller.blockUser(ananyaPrincipal, "u-hemasai");
   await controller.revokeDevice(ananyaPrincipal, "dev-old");

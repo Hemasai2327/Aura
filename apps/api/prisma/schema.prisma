@@ -216,16 +216,17 @@ model MessageReceipt {
 
 // O(1) sender-key encrypted mood status
 model EncryptedMoodEnvelope {
-  id              String   @id @default(uuid())
-  userId          String
-  visibility      String   // only_me | selected_contacts | accepted_contacts
-  visibilityKeyId String
-  ciphertextB64   String
-  nonceB64        String
-  expiresAt       DateTime
-  updatedAt       DateTime @updatedAt
+  id                  String   @id @default(uuid())
+  userId              String
+  visibility          String   // only_me | selected_contacts | accepted_contacts
+  visibilityKeyId     String
+  allowedRecipientIds String[] @default([])
+  ciphertextB64       String
+  nonceB64            String
+  expiresAt           DateTime
+  updatedAt           DateTime @updatedAt
 
-  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user                User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 }
 
 model ConsentRecord {
@@ -241,12 +242,15 @@ model ConsentRecord {
 
 // Message-franking compatible abuse report (only user-approved proof)
 model AbuseReport {
-  id                String   @id @default(uuid())
-  reporterUserId    String
-  reportedUserId    String
-  reason            String
-  messageId         String?
-  senderSignatureB64 String?
+  id                  String    @id @default(uuid())
+  reporterUserId      String
+  reportedUserId      String
+  reason              String
+  messageId           String?
+  conversationId      String?
+  senderSignatureB64  String?
   userApprovedExcerpt String?
-  createdAt         DateTime @default(now())
+  verificationStatus  String    @default("unverified_user_report")
+  expiresAt           DateTime?
+  createdAt           DateTime  @default(now())
 }

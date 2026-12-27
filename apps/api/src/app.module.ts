@@ -16,6 +16,7 @@ import { MessagesService } from "./messages/messages.service";
 import { MoodsController } from "./moods/moods.controller";
 import { PrismaService } from "./prisma.service";
 import { PrivacyController } from "./privacy/privacy.controller";
+import { ReportService } from "./privacy/report.service";
 import { ChatGateway } from "./realtime/chat.gateway";
 import { OutboxWorker } from "./realtime/outbox-worker";
 
@@ -36,6 +37,7 @@ import { OutboxWorker } from "./realtime/outbox-worker";
     SessionService,
     DeviceService,
     RateLimitService,
+    ReportService,
     MessageEventsService,
     MessagesService,
     OutboxWorker,

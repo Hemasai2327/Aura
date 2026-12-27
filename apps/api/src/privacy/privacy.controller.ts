@@ -7,6 +7,7 @@ import { SessionService } from "../auth/session.service";
 import { SchemaValidationPipe } from "../common/schema-validation.pipe";
 import { PrismaService } from "../prisma.service";
 import { ChatGateway } from "../realtime/chat.gateway";
+import { ReportService } from "./report.service";
 
 @Controller()
 export class PrivacyController {
@@ -15,7 +16,8 @@ export class PrivacyController {
     private readonly chatGateway: ChatGateway,
     private readonly sessions: SessionService,
     private readonly devices: DeviceService,
-    private readonly rateLimit: RateLimitService
+    private readonly rateLimit: RateLimitService,
+    private readonly reports: ReportService
   ) {}
 
   @Post("blocks/:blockedId")
@@ -82,18 +84,7 @@ export class PrivacyController {
       userId: principal.userId,
       deviceId: principal.deviceId,
     });
-    const reporterUserId = principal.userId;
-    const report = await this.prisma.abuseReport.create({
-      data: {
-        reporterUserId,
-        reportedUserId: dto.reportedUserId,
-        reason: dto.reason,
-        messageId: dto.messageFrankingProof?.messageId,
-        senderSignatureB64: dto.messageFrankingProof?.senderSignatureB64,
-        userApprovedExcerpt: dto.messageFrankingProof?.userApprovedExcerpt,
-      },
-    });
-    return { reportId: report.id, status: "received" };
+    return this.reports.createReport(principal, dto);
   }
 
   /** App Store & Google Play mandatory in-app account deletion endpoint */
