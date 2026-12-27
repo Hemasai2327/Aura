@@ -2,8 +2,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parseServerEnv, isSocketOriginAllowed } from "../dist/config/env.js";
 import { SanitizedExceptionFilter, SchemaValidationPipe } from "../dist/common/schema-validation.pipe.js";
-import { parseEnvelope, parseRegisterDTO } from "@aura/contracts";
 import { BadRequestException, PayloadTooLargeException } from "@nestjs/common";
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+const { parseEnvelope, parseRegisterDTO } = require("@aura/contracts");
 
 const VALID_PROD_ENV = {
   NODE_ENV: "production",
