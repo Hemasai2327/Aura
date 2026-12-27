@@ -3,6 +3,10 @@ import { Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View 
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { CLARIFY_TEMPLATES, type IntentLabel } from "@aura/contracts";
 import {
+  detectAmbiguityLocally,
+  type LocalSuppressionState,
+} from "@aura/emotion-context";
+import {
   CLARIFY_COOLDOWN_MS,
   buildMessageDraft,
   canRequestClarification,
@@ -11,6 +15,16 @@ import {
   type ClarificationLocalState,
   type ClarifyCooldownState,
 } from "../../src/features/chat/interactions";
+import {
+  buildPayload,
+  clearIntent,
+  confirmIntent,
+  createDraftIntent,
+  dismissSuggestion,
+  setSuggestedIntent,
+  updateDraftText,
+  type DraftIntent,
+} from "../../src/features/chat/intent-state";
 import {
   loadConversationMessages,
   saveLocalMessage,
@@ -64,7 +78,11 @@ export default function ConversationScreen() {
   const [session, setSession] = useState<StoredSession | null>(null);
   const [messages, setMessages] = useState<ConversationMessage[]>([]);
   const [draft, setDraft] = useState("");
-  const [selectedIntent, setSelectedIntent] = useState<IntentLabel | undefined>();
+  const [intentState, setIntentState] = useState<DraftIntent>(() => createDraftIntent());
+  const [suppressionState, setSuppressionState] = useState<LocalSuppressionState>({
+    dismissals: {},
+  });
+  const [safetyHoldActive, setSafetyHoldActive] = useState(false);
   const [replyToMessageId, setReplyToMessageId] = useState<string | undefined>();
   const [editingMessageId, setEditingMessageId] = useState<string | undefined>();
   const [cooldownState, setCooldownState] = useState<ClarifyCooldownState>({
@@ -128,15 +146,56 @@ export default function ConversationScreen() {
     };
   }, [conversationId]);
 
+  const contactKey = conversationId || "default";
+
+  const handleDraftChange = useCallback(
+    (nextText: string) => {
+      setDraft(nextText);
+      const analysis = detectAmbiguityLocally(nextText, contactKey, suppressionState);
+      setSafetyHoldActive(analysis.safetyHold);
+      setIntentState((prev) => {
+        const updated = updateDraftText(prev, nextText);
+        if (analysis.safetyHold) {
+          return setSuggestedIntent(updated, undefined, nextText, true);
+        }
+        if (analysis.isAmbiguous && !analysis.suppressedByUser && analysis.suggestedIntents.length > 0) {
+          return setSuggestedIntent(updated, analysis.suggestedIntents[0], nextText, false);
+        }
+        return setSuggestedIntent(updated, undefined, nextText, false);
+      });
+    },
+    [contactKey, suppressionState]
+  );
+
+  const handleConfirmSuggestedIntent = useCallback(() => {
+    setIntentState((prev) => {
+      if (!prev.suggested || safetyHoldActive) return prev;
+      return confirmIntent(prev, prev.suggested, "suggestion_accepted");
+    });
+  }, [safetyHoldActive]);
+
+  const handleDismissSuggestion = useCallback(() => {
+    const result = dismissSuggestion(intentState, contactKey, draft, suppressionState);
+    setIntentState(result.state);
+    setSuppressionState(result.suppressionState);
+    if (result.suppressed) {
+      setStatusMessage("Suggestion muted locally for this phrase.");
+    }
+  }, [contactKey, draft, intentState, suppressionState]);
+
   const handleSendOrEdit = useCallback(async () => {
     const trimmed = draft.trim();
     if (!trimmed || !conversationId) return;
+
+    const draftPayload = buildPayload(trimmed, intentState);
 
     if (editingMessageId) {
       const target = messages.find((m) => m.id === editingMessageId);
       setMessages((prev) =>
         prev.map((m) =>
-          m.id === editingMessageId ? { ...m, text: trimmed, edited: true, intent: selectedIntent } : m
+          m.id === editingMessageId
+            ? { ...m, text: draftPayload.text, edited: true, intent: draftPayload.intent }
+            : m
         )
       );
       if (session) {
@@ -144,14 +203,15 @@ export default function ConversationScreen() {
           id: editingMessageId,
           conversationId,
           sender: target?.sender ?? "me",
-          text: trimmed,
-          intent: selectedIntent,
+          text: draftPayload.text,
+          intent: draftPayload.intent,
           createdAt: target?.createdAt ?? Date.now(),
         }).catch(() => {});
       }
       setEditingMessageId(undefined);
       setDraft("");
-      setSelectedIntent(undefined);
+      setSafetyHoldActive(false);
+      setIntentState(clearIntent(intentState));
       setStatusMessage("Message updated.");
       return;
     }
@@ -160,10 +220,10 @@ export default function ConversationScreen() {
     const createdAt = Date.now();
     const payload = buildMessageDraft({
       messageId,
-      text: trimmed,
+      text: draftPayload.text,
       replyToMessageId,
-      intent: selectedIntent,
-      iconKey: selectedIntent,
+      intent: draftPayload.intent,
+      iconKey: draftPayload.intent,
     });
 
     const newMsg: ConversationMessage = {
@@ -178,7 +238,8 @@ export default function ConversationScreen() {
 
     setMessages((prev) => [...prev, newMsg]);
     setDraft("");
-    setSelectedIntent(undefined);
+    setSafetyHoldActive(false);
+    setIntentState(clearIntent(intentState));
     setReplyToMessageId(undefined);
     setStatusMessage(null);
 
@@ -205,7 +266,7 @@ export default function ConversationScreen() {
         }
       }
     }
-  }, [conversationId, draft, editingMessageId, messages, replyToMessageId, selectedIntent, session]);
+  }, [conversationId, draft, editingMessageId, intentState, messages, replyToMessageId, session]);
 
   const handleDelete = useCallback((messageId: string) => {
     const target = messages.find((m) => m.id === messageId);
@@ -362,7 +423,12 @@ export default function ConversationScreen() {
                           onPress={() => {
                             setEditingMessageId(msg.id);
                             setDraft(msg.text);
-                            setSelectedIntent(msg.intent);
+                            setSafetyHoldActive(false);
+                            setIntentState(
+                              msg.intent
+                                ? confirmIntent(createDraftIntent(), msg.intent, "manual")
+                                : createDraftIntent()
+                            );
                           }}
                         >
                           <Text style={styles.actionText}>Edit</Text>
@@ -415,6 +481,8 @@ export default function ConversationScreen() {
               onPress={() => {
                 setEditingMessageId(undefined);
                 setDraft("");
+                setSafetyHoldActive(false);
+                setIntentState(createDraftIntent());
               }}
             >
               <Text style={styles.contextCancel}>Cancel</Text>
@@ -422,16 +490,56 @@ export default function ConversationScreen() {
           </View>
         ) : null}
 
+        {!safetyHoldActive && intentState.suggested ? (
+          <View style={styles.suggestionBar} accessibilityLiveRegion="polite">
+            <Text style={styles.suggestionText}>
+              Suggested: {intentState.suggested} (optional, private until accepted)
+            </Text>
+            <View style={styles.suggestionActions}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`Accept suggested intent ${intentState.suggested}`}
+                onPress={handleConfirmSuggestedIntent}
+                style={styles.suggestionConfirmChip}
+              >
+                <Text style={styles.suggestionConfirmText}>Accept</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`Dismiss suggested intent ${intentState.suggested}`}
+                onPress={handleDismissSuggestion}
+                style={styles.suggestionDismissChip}
+              >
+                <Text style={styles.suggestionDismissText}>Dismiss</Text>
+              </Pressable>
+            </View>
+          </View>
+        ) : null}
+
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.intentsRow}>
+          {intentState.confirmed ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Clear confirmed intent ${intentState.confirmed}`}
+              onPress={() => setIntentState((prev) => clearIntent(prev))}
+              style={styles.intentClearChip}
+            >
+              <Text style={styles.intentClearText}>Clear</Text>
+            </Pressable>
+          ) : null}
           {OPTIONAL_INTENTS.map((item) => {
-            const active = selectedIntent === item.label;
+            const active = intentState.confirmed === item.label;
             return (
               <Pressable
                 key={item.label}
                 accessibilityRole="button"
                 accessibilityLabel={`Optional intent ${item.display}`}
                 accessibilityState={{ selected: active }}
-                onPress={() => setSelectedIntent(active ? undefined : item.label)}
+                onPress={() =>
+                  setIntentState((prev) =>
+                    active ? clearIntent(prev) : confirmIntent(prev, item.label, "manual")
+                  )
+                }
                 style={[styles.intentChip, active && styles.intentChipActive]}
               >
                 <Text style={[styles.intentChipText, active && styles.intentChipTextActive]}>
@@ -448,7 +556,7 @@ export default function ConversationScreen() {
             placeholder="Write a message..."
             placeholderTextColor="#7A8291"
             value={draft}
-            onChangeText={setDraft}
+            onChangeText={handleDraftChange}
             style={styles.input}
           />
           <Pressable
@@ -519,6 +627,40 @@ const styles = StyleSheet.create({
   contextText: { color: "#A9B8D0", fontSize: 12 },
   contextCancel: { color: "#F08C8C", fontSize: 12, fontWeight: "600" },
   intentsRow: { flexGrow: 0 },
+  suggestionBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    backgroundColor: "#18202D",
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    gap: 8,
+  },
+  suggestionText: { color: "#C5D4EC", fontSize: 12, flex: 1 },
+  suggestionActions: { flexDirection: "row", gap: 6 },
+  suggestionConfirmChip: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 8,
+    backgroundColor: "#3D6FB6",
+  },
+  suggestionConfirmText: { color: "#FFFFFF", fontSize: 12, fontWeight: "600" },
+  suggestionDismissChip: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 8,
+    backgroundColor: "#242B38",
+  },
+  suggestionDismissText: { color: "#B9C4D8", fontSize: 12 },
+  intentClearChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 14,
+    backgroundColor: "#2D2228",
+    marginRight: 8,
+  },
+  intentClearText: { color: "#F08C8C", fontSize: 12, fontWeight: "600" },
   intentChip: {
     paddingHorizontal: 10,
     paddingVertical: 5,
