@@ -94,6 +94,43 @@ export interface AvatarCustomization {
   hasGlasses: boolean;
 }
 
+export const ALLOWED_ACCESSORY_IDS = [
+  "none",
+  "glasses",
+  "headphones",
+  "halo",
+  "star_pin",
+] as const;
+
+export type AvatarAccessoryId = (typeof ALLOWED_ACCESSORY_IDS)[number];
+
+export interface AvatarProfile {
+  characterId: AvatarCharacterId;
+  primaryColor: string;
+  accentColor: string;
+  hasGlasses: boolean;
+  accessoryId: AvatarAccessoryId;
+  reducedMotion: boolean;
+}
+
+export interface AvatarRenderState {
+  profile: AvatarProfile;
+  preset: RivePresetExpression;
+  rig: AvatarRigState;
+  animate: boolean;
+}
+
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+const ALLOWED_PROFILE_KEYS = new Set([
+  "characterId",
+  "primaryColor",
+  "accentColor",
+  "hasGlasses",
+  "accessoryId",
+  "reducedMotion",
+]);
+const ALLOWED_ACCESSORY_SET = new Set<string>(ALLOWED_ACCESSORY_IDS);
+
 export const DEFAULT_CHARACTERS: Record<AvatarCharacterId, AvatarCustomization & { name: string; tagline: string }> = {
   luna: {
     characterId: "luna",
@@ -128,6 +165,117 @@ export const DEFAULT_CHARACTERS: Record<AvatarCharacterId, AvatarCustomization &
     hasGlasses: true,
   },
 };
+
+function isValidHexColor(value: unknown): value is string {
+  return typeof value === "string" && HEX_COLOR_RE.test(value);
+}
+
+/**
+ * Returns the default customizable avatar profile for a known character.
+ */
+export function createDefaultAvatarProfile(
+  characterId: AvatarCharacterId = "luna"
+): AvatarProfile {
+  if (!Object.prototype.hasOwnProperty.call(DEFAULT_CHARACTERS, characterId)) {
+    throw new Error(`Invalid avatar characterId: ${String(characterId)}`);
+  }
+  const base = DEFAULT_CHARACTERS[characterId];
+  return {
+    characterId: base.characterId,
+    primaryColor: base.primaryColor,
+    accentColor: base.accentColor,
+    hasGlasses: base.hasGlasses,
+    accessoryId: base.hasGlasses ? "glasses" : "none",
+    reducedMotion: false,
+  };
+}
+
+/**
+ * Strictly validates an untrusted avatar profile payload.
+ * Rejects unknown keys, invalid character/accessory IDs, malformed hex colors, and non-booleans.
+ */
+export function validateAvatarProfile(input: unknown): AvatarProfile {
+  if (typeof input !== "object" || input === null || Array.isArray(input)) {
+    throw new Error("Invalid avatar profile: expected plain object");
+  }
+
+  const record = input as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
+    if (!ALLOWED_PROFILE_KEYS.has(key)) {
+      throw new Error(`Invalid avatar profile: unknown key "${key}"`);
+    }
+  }
+  for (const requiredKey of ALLOWED_PROFILE_KEYS) {
+    if (!Object.prototype.hasOwnProperty.call(record, requiredKey)) {
+      throw new Error(`Invalid avatar profile: missing required key "${requiredKey}"`);
+    }
+  }
+
+  const { characterId, primaryColor, accentColor, hasGlasses, accessoryId, reducedMotion } = record;
+
+  if (
+    typeof characterId !== "string" ||
+    !Object.prototype.hasOwnProperty.call(DEFAULT_CHARACTERS, characterId)
+  ) {
+    throw new Error(`Invalid avatar profile: unsupported characterId "${String(characterId)}"`);
+  }
+  if (typeof accessoryId !== "string" || !ALLOWED_ACCESSORY_SET.has(accessoryId)) {
+    throw new Error(`Invalid avatar profile: unsupported accessoryId "${String(accessoryId)}"`);
+  }
+  if (!isValidHexColor(primaryColor)) {
+    throw new Error(`Invalid avatar profile: malformed primaryColor "${String(primaryColor)}"`);
+  }
+  if (!isValidHexColor(accentColor)) {
+    throw new Error(`Invalid avatar profile: malformed accentColor "${String(accentColor)}"`);
+  }
+  if (typeof hasGlasses !== "boolean") {
+    throw new Error("Invalid avatar profile: hasGlasses must be a boolean");
+  }
+  if (typeof reducedMotion !== "boolean") {
+    throw new Error("Invalid avatar profile: reducedMotion must be a boolean");
+  }
+
+  return {
+    characterId: characterId as AvatarCharacterId,
+    primaryColor,
+    accentColor,
+    hasGlasses,
+    accessoryId: accessoryId as AvatarAccessoryId,
+    reducedMotion,
+  };
+}
+
+/**
+ * Resolves the final avatar render state for a frame.
+ * When reducedMotion is true, dynamic rig offsets are zeroed and continuous animation is disabled
+ * so the avatar snaps cleanly to the discrete preset expression.
+ */
+export function resolveAvatarRenderState(
+  profile: AvatarProfile,
+  rig: AvatarRigState,
+  preset: RivePresetExpression
+): AvatarRenderState {
+  const validated = validateAvatarProfile(profile);
+  if (validated.reducedMotion) {
+    return {
+      profile: validated,
+      preset,
+      rig: { smile: 0, browFurrow: 0, blink: 0, mouthOpen: 0 },
+      animate: false,
+    };
+  }
+  return {
+    profile: validated,
+    preset,
+    rig: {
+      smile: clamp01(rig.smile),
+      browFurrow: clamp01(rig.browFurrow),
+      blink: clamp01(rig.blink),
+      mouthOpen: clamp01(rig.mouthOpen),
+    },
+    animate: true,
+  };
+}
 
 export interface AvatarRigState {
   smile: number;

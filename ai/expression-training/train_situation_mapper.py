@@ -10,7 +10,7 @@ for on-device inference.
 import argparse
 import json
 from pathlib import Path
-from typing import List, Tuple
+from typing import Iterable, List, Set, Tuple
 
 import cv2
 import numpy as np
@@ -84,10 +84,57 @@ def build_features(records: List[dict]) -> Tuple[np.ndarray, np.ndarray]:
     return np.array(x_rows, dtype=np.float32), np.array(y_rows, dtype=np.int64)
 
 
+def assert_participant_disjoint(
+    train_ids: Iterable[str],
+    val_ids: Iterable[str],
+    test_ids: Iterable[str],
+) -> None:
+    """Raise ValueError if any participant appears in more than one split."""
+    train_set: Set[str] = set(train_ids)
+    val_set: Set[str] = set(val_ids)
+    test_set: Set[str] = set(test_ids)
+
+    overlaps = []
+    train_val = sorted(train_set & val_set)
+    train_test = sorted(train_set & test_set)
+    val_test = sorted(val_set & test_set)
+
+    if train_val:
+        overlaps.append(f"train/val: {train_val}")
+    if train_test:
+        overlaps.append(f"train/test: {train_test}")
+    if val_test:
+        overlaps.append(f"val/test: {val_test}")
+
+    if overlaps:
+        raise ValueError(
+            "Participant leakage detected across dataset splits (" + "; ".join(overlaps) + ")"
+        )
+
+
 def train_and_export(dataset_path: Path, onnx_out: Path) -> None:
     records = [json.loads(line) for line in dataset_path.read_text().splitlines() if line.strip()]
     x, y = build_features(records)
-    x_train, x_val, y_train, y_val = train_test_split(x, y, test_size=0.2, random_state=42, stratify=y)
+
+    if records and all("participant_id" in rec for rec in records):
+        participants = sorted({str(rec["participant_id"]) for rec in records})
+        if len(participants) < 3:
+            raise ValueError("Participant-disjoint split requires at least 3 distinct participants.")
+        split_train_end = max(1, int(len(participants) * 0.6))
+        split_val_end = max(split_train_end + 1, int(len(participants) * 0.8))
+        if split_val_end >= len(participants):
+            split_val_end = len(participants) - 1
+        train_ids = set(participants[:split_train_end])
+        val_ids = set(participants[split_train_end:split_val_end])
+        test_ids = set(participants[split_val_end:])
+        assert_participant_disjoint(train_ids, val_ids, test_ids)
+
+        train_mask = np.array([str(r["participant_id"]) in train_ids for r in records])
+        val_mask = np.array([str(r["participant_id"]) in val_ids for r in records])
+        x_train, y_train = x[train_mask], y[train_mask]
+        x_val, y_val = x[val_mask], y[val_mask]
+    else:
+        x_train, x_val, y_train, y_val = train_test_split(x, y, test_size=0.2, random_state=42, stratify=y)
 
     clf = MLPClassifier(hidden_layer_sizes=(64, 32), max_iter=400, random_state=42)
     clf.fit(x_train, y_train)
