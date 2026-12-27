@@ -37,12 +37,15 @@ export function selectAdaptiveQualityTier(
 export class OneEuroFilter {
   private prevValue: number | null = null;
   private prevDerivative = 0;
+  private readonly minCutoff: number;
+  private readonly beta: number;
+  private readonly dCutoff: number;
 
-  constructor(
-    private readonly minCutoff = 1.0,
-    private readonly beta = 0.05,
-    private readonly dCutoff = 1.0
-  ) {}
+  constructor(minCutoff = 1.0, beta = 0.05, dCutoff = 1.0) {
+    this.minCutoff = minCutoff;
+    this.beta = beta;
+    this.dCutoff = dCutoff;
+  }
 
   reset(): void {
     this.prevValue = null;
@@ -205,33 +208,206 @@ export function mapBlendshapesToExpression(
   };
 }
 
+export interface ExpressionFrame {
+  timestampMs: number;
+  confidence: number;
+  blendshapes: Readonly<Record<string, number>>;
+}
+
+export type CaptureLifecycleState =
+  | "idle"
+  | "starting"
+  | "active"
+  | "paused"
+  | "manual_only"
+  | "error";
+
+export interface StartCaptureOptions {
+  benchmarkedFps: number;
+  thermalThrottled?: boolean;
+  cameraOptIn: boolean;
+  permissionGranted: boolean;
+}
+
+export interface StartCaptureResult {
+  started: boolean;
+  state: CaptureLifecycleState;
+  tier: TierConfig;
+  reason?: string;
+}
+
 /**
  * Ephemeral in-RAM expression processor. Never caches or uploads raw landmarks/blendshapes.
  */
 export class EphemeralExpressionSession {
   private cameraActive = false;
+  private lifecycleState: CaptureLifecycleState = "idle";
+  private captureGeneration = 0;
+  private activeToken: number | null = null;
+  private lastTimestampMs: number | null = null;
+  private stopTracksCallback: (() => void) | null = null;
   private readonly filters = new Map<string, OneEuroFilter>();
 
-  startCamera(tier: TierConfig): boolean {
-    this.cameraActive = tier.useCamera;
+  getState(): CaptureLifecycleState {
+    return this.lifecycleState;
+  }
+
+  isCapturing(): boolean {
     return this.cameraActive;
   }
 
-  /** Hard OS-level background kill-switch: immediately zeroes ephemeral state. */
-  killCameraOnBackground(): void {
-    this.cameraActive = false;
+  startCamera(tier: TierConfig): boolean {
+    if (!tier.useCamera) {
+      this.stopCapture("manual_only");
+      return false;
+    }
     this.filters.clear();
+    this.lastTimestampMs = null;
+    this.cameraActive = true;
+    this.lifecycleState = "active";
+    return true;
+  }
+
+  /**
+   * Explicit opt-in + permission + adaptive-tier gate before camera capture starts.
+   * Refuses capture and enters manual_only when opted out, denied, thermally throttled, or low FPS.
+   */
+  startCapture(options: StartCaptureOptions): StartCaptureResult {
+    const thermalThrottled = Boolean(options.thermalThrottled);
+    if (!options.cameraOptIn) {
+      const tier = selectAdaptiveQualityTier(options.benchmarkedFps, thermalThrottled, false);
+      this.stopCapture("manual_only");
+      return {
+        started: false,
+        state: "manual_only",
+        tier,
+        reason: "Camera opt-in disabled",
+      };
+    }
+    if (!options.permissionGranted) {
+      const tier = selectAdaptiveQualityTier(options.benchmarkedFps, thermalThrottled, false);
+      this.stopCapture("manual_only");
+      return {
+        started: false,
+        state: "manual_only",
+        tier,
+        reason: "Camera permission denied",
+      };
+    }
+
+    const tier = selectAdaptiveQualityTier(options.benchmarkedFps, thermalThrottled, true);
+    if (!tier.useCamera) {
+      this.stopCapture("manual_only");
+      return {
+        started: false,
+        state: "manual_only",
+        tier,
+        reason: thermalThrottled
+          ? "Device thermally throttled"
+          : "Device benchmark below minimum camera FPS",
+      };
+    }
+
+    this.filters.clear();
+    this.lastTimestampMs = null;
+    this.cameraActive = true;
+    this.lifecycleState = "active";
+    return {
+      started: true,
+      state: "active",
+      tier,
+    };
+  }
+
+  /**
+   * Allocates a generation token prior to async camera acquisition (e.g. getUserMedia).
+   * Any later stopCapture/pauseCapture/killCameraOnBackground invalidates this token.
+   */
+  beginCaptureInit(): number {
+    this.captureGeneration += 1;
+    this.activeToken = this.captureGeneration;
+    this.lifecycleState = "starting";
+    return this.activeToken;
+  }
+
+  /**
+   * Commits an async camera initialization only if its token is still current.
+   * If cancelled/stopped in the meantime, immediately invokes stopTracks() and stays inactive.
+   */
+  completeCaptureInit(token: number, stopTracks: () => void): boolean {
+    if (token !== this.captureGeneration || this.activeToken !== token) {
+      stopTracks();
+      return false;
+    }
+    if (this.stopTracksCallback) {
+      const previousStop = this.stopTracksCallback;
+      this.stopTracksCallback = null;
+      previousStop();
+    }
+    this.stopTracksCallback = stopTracks;
+    this.cameraActive = true;
+    this.lifecycleState = "active";
+    return true;
+  }
+
+  /** Pauses active capture, cancels pending init tokens, stops tracks, and clears ephemeral buffers. */
+  pauseCapture(): void {
+    this.stopCapture("paused");
+  }
+
+  /** Stops capture, invalidates pending init tokens, stops tracks, and zeroes all ephemeral buffers. */
+  stopCapture(nextState: CaptureLifecycleState = "idle"): void {
+    this.captureGeneration += 1;
+    this.activeToken = null;
+    this.cameraActive = false;
+    this.lifecycleState = nextState;
+    this.lastTimestampMs = null;
+    this.filters.clear();
+    if (this.stopTracksCallback) {
+      const stopTracks = this.stopTracksCallback;
+      this.stopTracksCallback = null;
+      stopTracks();
+    }
+  }
+
+  /** Hard OS-level background kill-switch: immediately zeroes ephemeral state and stops tracks. */
+  killCameraOnBackground(): void {
+    this.stopCapture("idle");
+  }
+
+  processExpressionFrame(frame: ExpressionFrame): FrameEvaluation {
+    const dtSeconds =
+      this.lastTimestampMs !== null && frame.timestampMs > this.lastTimestampMs
+        ? (frame.timestampMs - this.lastTimestampMs) / 1000
+        : 0;
+    const evaluation = this.processFrame(frame.confidence, frame.blendshapes, dtSeconds);
+    if (evaluation.active) {
+      this.lastTimestampMs = frame.timestampMs;
+    }
+    return evaluation;
   }
 
   processFrame(
     confidence: number,
-    rawBlendshapes: Record<string, number>,
+    rawBlendshapes: Readonly<Record<string, number>>,
     dtSeconds: number
   ): FrameEvaluation {
-    if (!this.cameraActive || confidence < MIN_LANDMARK_CONFIDENCE) {
+    if (!this.cameraActive) {
       return {
         active: false,
-        statusMessage: this.cameraActive ? LOW_LIGHT_STATUS : "Manual preset mode",
+        statusMessage: "Manual preset mode",
+        presetFallback: "neutral",
+        smoothedBlendshapes: {},
+      };
+    }
+
+    if (confidence < MIN_LANDMARK_CONFIDENCE) {
+      // Face loss / low confidence: clear filter state so stale movement never leaks on recovery.
+      this.filters.clear();
+      this.lastTimestampMs = null;
+      return {
+        active: false,
+        statusMessage: LOW_LIGHT_STATUS,
         presetFallback: "neutral",
         smoothedBlendshapes: {},
       };
