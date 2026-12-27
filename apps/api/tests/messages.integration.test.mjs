@@ -193,6 +193,22 @@ function createTransactionalMockPrisma() {
               Object.assign(row, data);
               return row;
             },
+            updateMany: async ({ where, data }) => {
+              let count = 0;
+              for (const row of envelopes) {
+                const matchId = where.id === undefined || row.id === where.id;
+                const matchDeletedAt =
+                  where.deletedAt === undefined ||
+                  (where.deletedAt === null ? (row.deletedAt ?? null) === null : row.deletedAt === where.deletedAt);
+                const matchVersion =
+                  where.version === undefined || (row.version ?? 1) === where.version;
+                if (matchId && matchDeletedAt && matchVersion) {
+                  Object.assign(row, data);
+                  count += 1;
+                }
+              }
+              return { count };
+            },
           },
           messageEvent: {
             findFirst: async ({ where }) =>
@@ -542,4 +558,126 @@ test("listEventsSince signals resyncRequired when cursor falls behind minRetaine
 
   const caughtUp = await h.events.listEventsSince(UUID.conv1, 4, 50);
   assert.equal(caughtUp.resyncRequired, false);
+});
+
+test("concurrent edits produce unique monotonic versions with no duplicate version", async () => {
+  const h = createServices();
+  const ack = await h.messages.submitMessage(alicePrincipal, makeEnvelope());
+
+  const results = await Promise.allSettled([
+    h.messages.editEncryptedEnvelope(
+      alicePrincipal.userId,
+      ack.messageId,
+      {
+        ciphertextB64: "ZWRpdC1h",
+        nonceB64: "bmEtMQ==",
+        authTagB64: "dGEtMQ==",
+        keyId: "alpha1:k2",
+      },
+      alicePrincipal
+    ),
+    h.messages.editEncryptedEnvelope(
+      alicePrincipal.userId,
+      ack.messageId,
+      {
+        ciphertextB64: "ZWRpdC1i",
+        nonceB64: "bmItMQ==",
+        authTagB64: "dGItMQ==",
+        keyId: "alpha1:k3",
+      },
+      alicePrincipal
+    ),
+  ]);
+
+  const succeeded = results.filter((r) => r.status === "fulfilled");
+  const rejected = results.filter((r) => r.status === "rejected");
+  assert.ok(succeeded.length >= 1, "at least one edit must succeed");
+  for (const r of rejected) {
+    assert.ok(r.reason instanceof ConflictException);
+  }
+
+  const editEvents = h.messageEvents
+    .filter((e) => e.eventType === "edit")
+    .sort((a, b) => a.eventSeq - b.eventSeq);
+  assert.equal(editEvents.length, succeeded.length);
+  const versions = editEvents.map((e) => e.version);
+  assert.equal(new Set(versions).size, versions.length, "versions must be unique");
+  assert.deepEqual(
+    versions,
+    Array.from({ length: editEvents.length }, (_, i) => i + 2)
+  );
+  assert.equal(h.envelopes[0].version, editEvents.length + 1);
+  assert.equal(h.outboxEvents.length, h.messageEvents.length);
+});
+
+test("concurrent edit and tombstone never emit an edit after tombstone or overwrite deleted ciphertext", async () => {
+  const h = createServices();
+  const ack = await h.messages.submitMessage(alicePrincipal, makeEnvelope());
+
+  const [tombstoneRes, editRes] = await Promise.allSettled([
+    h.messages.tombstoneEncryptedEnvelope(
+      alicePrincipal.userId,
+      ack.messageId,
+      undefined,
+      alicePrincipal
+    ),
+    h.messages.editEncryptedEnvelope(
+      alicePrincipal.userId,
+      ack.messageId,
+      {
+        ciphertextB64: "ZWRpdC1yYWNl",
+        nonceB64: "bnItMQ==",
+        authTagB64: "dHItMQ==",
+        keyId: "alpha1:k2",
+      },
+      alicePrincipal
+    ),
+  ]);
+
+  assert.equal(tombstoneRes.status, "fulfilled");
+  if (editRes.status === "rejected") {
+    assert.ok(editRes.reason instanceof ConflictException);
+  }
+
+  const ordered = [...h.messageEvents].sort((a, b) => a.eventSeq - b.eventSeq);
+  const tombstoneIdx = ordered.findIndex((e) => e.eventType === "tombstone");
+  assert.ok(tombstoneIdx >= 0, "tombstone event must exist");
+  assert.equal(
+    tombstoneIdx,
+    ordered.length - 1,
+    "no event may appear after tombstone"
+  );
+  assert.ok(h.envelopes[0].deletedAt instanceof Date);
+  assert.equal(h.envelopes[0].ciphertextB64, "");
+  assert.equal(h.outboxEvents.length, h.messageEvents.length);
+});
+
+test("concurrent double tombstone emits exactly one tombstone event", async () => {
+  const h = createServices();
+  const ack = await h.messages.submitMessage(alicePrincipal, makeEnvelope());
+
+  const results = await Promise.allSettled([
+    h.messages.tombstoneEncryptedEnvelope(
+      alicePrincipal.userId,
+      ack.messageId,
+      undefined,
+      alicePrincipal
+    ),
+    h.messages.tombstoneEncryptedEnvelope(
+      alicePrincipal.userId,
+      ack.messageId,
+      undefined,
+      alicePrincipal
+    ),
+  ]);
+
+  const succeeded = results.filter((r) => r.status === "fulfilled");
+  const rejected = results.filter((r) => r.status === "rejected");
+  assert.equal(succeeded.length, 1);
+  assert.equal(rejected.length, 1);
+  assert.ok(rejected[0].reason instanceof ConflictException);
+
+  const tombstones = h.messageEvents.filter((e) => e.eventType === "tombstone");
+  assert.equal(tombstones.length, 1);
+  assert.equal(h.outboxEvents.length, 2); // create + single tombstone
 });

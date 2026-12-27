@@ -383,9 +383,30 @@ export class MessagesService {
     }
 
     const updated = await this.prisma.$transaction(async (tx) => {
-      const nextVersion = (existing.version ?? 1) + 1;
-      const row = await tx.messageEnvelope.update({
+      const current = await tx.messageEnvelope.findUnique({
         where: { id: messageId },
+      });
+      if (!current) {
+        throw new NotFoundException("Message envelope not found.");
+      }
+      if (current.senderUserId !== senderUserId) {
+        throw new ForbiddenException(
+          "Only the sender can update this message envelope."
+        );
+      }
+      if (current.deletedAt) {
+        throw new ConflictException("Cannot edit a tombstoned message.");
+      }
+
+      const currentVersion = current.version ?? 1;
+      const nextVersion = currentVersion + 1;
+
+      const updateResult = await tx.messageEnvelope.updateMany({
+        where: {
+          id: messageId,
+          deletedAt: null,
+          version: currentVersion,
+        },
         data: {
           ciphertextB64: dto.ciphertextB64,
           nonceB64: dto.nonceB64,
@@ -394,16 +415,30 @@ export class MessagesService {
           version: nextVersion,
         },
       });
+      if (updateResult.count !== 1) {
+        throw new ConflictException(
+          "Message was concurrently modified or tombstoned."
+        );
+      }
+
+      const row: EnvelopeRow = {
+        ...current,
+        ciphertextB64: dto.ciphertextB64,
+        nonceB64: dto.nonceB64,
+        authTagB64: dto.authTagB64,
+        keyId: dto.keyId,
+        version: nextVersion,
+      };
 
       await this.messageEvents.appendEventAndOutbox(tx, {
-        conversationId: existing.conversationId,
+        conversationId: current.conversationId,
         messageId: row.id,
-        clientMsgId: existing.clientMsgId,
+        clientMsgId: current.clientMsgId,
         eventType: "edit",
         version: nextVersion,
         senderUserId,
-        senderDeviceId: principal?.deviceId ?? existing.senderDeviceId,
-        cipherVersion: existing.cipherVersion,
+        senderDeviceId: principal?.deviceId ?? current.senderDeviceId,
+        cipherVersion: current.cipherVersion,
         ciphertextB64: dto.ciphertextB64,
         nonceB64: dto.nonceB64,
         authTagB64: dto.authTagB64,
@@ -463,33 +498,58 @@ export class MessagesService {
     }
 
     await this.prisma.$transaction(async (tx) => {
+      const current = await tx.messageEnvelope.findUnique({
+        where: { id: messageId },
+      });
+      if (!current) {
+        throw new NotFoundException("Message envelope not found.");
+      }
+      if (current.senderUserId !== senderUserId) {
+        throw new ForbiddenException(
+          "Only the sender can delete this message envelope."
+        );
+      }
+      if (current.deletedAt) {
+        throw new ConflictException("Message is already tombstoned.");
+      }
+
       const deletedAt = new Date();
-      const nextVersion = (existing.version ?? 1) + 1;
+      const currentVersion = current.version ?? 1;
+      const nextVersion = currentVersion + 1;
       const tombstoneCipher = {
         ciphertextB64: dto?.ciphertextB64 ?? "",
         nonceB64: dto?.nonceB64 ?? "",
         authTagB64: dto?.authTagB64 ?? "",
-        keyId: dto?.keyId ?? existing.keyId,
+        keyId: dto?.keyId ?? current.keyId,
       };
 
-      await tx.messageEnvelope.update({
-        where: { id: messageId },
+      const updateResult = await tx.messageEnvelope.updateMany({
+        where: {
+          id: messageId,
+          deletedAt: null,
+          version: currentVersion,
+        },
         data: {
           ...tombstoneCipher,
           version: nextVersion,
           deletedAt,
         },
       });
+      if (updateResult.count !== 1) {
+        throw new ConflictException(
+          "Message was concurrently modified or tombstoned."
+        );
+      }
 
       await this.messageEvents.appendEventAndOutbox(tx, {
-        conversationId: existing.conversationId,
+        conversationId: current.conversationId,
         messageId,
-        clientMsgId: existing.clientMsgId,
+        clientMsgId: current.clientMsgId,
         eventType: "tombstone",
         version: nextVersion,
         senderUserId,
-        senderDeviceId: principal?.deviceId ?? existing.senderDeviceId,
-        cipherVersion: existing.cipherVersion,
+        senderDeviceId: principal?.deviceId ?? current.senderDeviceId,
+        cipherVersion: current.cipherVersion,
         ...tombstoneCipher,
         deletedAt,
       });

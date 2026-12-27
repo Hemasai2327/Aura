@@ -226,6 +226,22 @@ function createAuthzHarness() {
             Object.assign(row, data);
             return row;
           },
+          updateMany: async ({ where, data }) => {
+            let count = 0;
+            for (const row of envelopes) {
+              const matchId = where.id === undefined || row.id === where.id;
+              const matchDeletedAt =
+                where.deletedAt === undefined ||
+                (where.deletedAt === null ? (row.deletedAt ?? null) === null : row.deletedAt === where.deletedAt);
+              const matchVersion =
+                where.version === undefined || (row.version ?? 1) === where.version;
+              if (matchId && matchDeletedAt && matchVersion) {
+                Object.assign(row, data);
+                count += 1;
+              }
+            }
+            return { count };
+          },
         },
         messageEvent: {
           findFirst: async ({ where }) =>
