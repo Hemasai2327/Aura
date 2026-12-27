@@ -224,5 +224,23 @@ export interface ConversationPeerKeysResponse {
   devices: PeerPublicDeviceKey[];
 }
 
+export interface CreateDeletionRequestDTO {
+  emailHash: string;
+  handle?: string;
+}
+
+export interface DeletionRequestResponse {
+  requestId: string;
+  status: "pending_verification";
+  expiresAt: string;
+  message: string;
+}
+
+export interface DeletionReceipt {
+  status: "deleted";
+  deletedAt: string;
+  retainedExceptions: string[];
+}
+
 export * from "./schemas.js";
 export * from "./events.js";

@@ -35,6 +35,16 @@
     }
     h1 { margin: 0 0 8px; font-size: 24px; }
     p, li { color: var(--muted); font-size: 14px; line-height: 1.6; }
+    code { color: var(--lavender); }
+    .notice {
+      margin-top: 14px;
+      padding: 12px 14px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: #120d23;
+      font-size: 13px;
+      color: var(--muted);
+    }
     label { display: block; font-size: 13px; margin: 14px 0 6px; color: var(--lavender); }
     input {
       width: 100%;
@@ -63,28 +73,36 @@
 <body>
   <main class="card">
     <h1>aura<span style="color:var(--mint)">.</span> Account Deletion</h1>
-    <p>In-app deletion is available anytime under <strong>Profile → Delete Account</strong> (<code>DELETE /v1/account</code>). If you no longer have the app installed, submit your handle below to initiate deletion.</p>
+    <p>
+      For authenticated in-app deletion, open <strong>Profile → Delete Account</strong>
+      (<code>DELETE /v1/account</code>). That endpoint verifies your active session,
+      revokes all devices and sessions, disconnects active sockets, and purges your personal data.
+    </p>
     <ul>
-      <li><strong>Deleted immediately:</strong> Account profile, device keys, prekeys, invite tokens, mood envelopes, and consent records.</li>
-      <li><strong>Retained only if legally required:</strong> Minimal abuse-report proofs explicitly submitted by a reporter.</li>
+      <li><strong>Deleted on verified deletion:</strong> Profile access, device keys, prekeys, active sessions, invite tokens, mood envelopes, message receipts, blocks, and consent records.</li>
+      <li><strong>Retained exception:</strong> Minimal abuse-report records explicitly submitted for safety and legal compliance (inaccessible to ordinary users).</li>
     </ul>
-    <form onsubmit="submitDeletion(event)">
-      <label for="handle">AURA Handle (e.g. @ananya)</label>
-      <input id="handle" type="text" required placeholder="@yourhandle" />
-      <label for="reason">Optional note</label>
-      <input id="reason" type="text" placeholder="Optional reason" />
-      <button type="submit">Request Account Deletion</button>
+    <div class="notice">
+      <strong>Verification required:</strong> Entering a handle on this web page never deletes an account.
+      External deletion requests use <code>POST /v1/account/deletion-requests</code> to create a
+      pending verification token (valid for 24 hours). Permanent erasure only runs after ownership
+      verification is completed via your registered email address.
+    </div>
+    <form onsubmit="submitDeletionInfo(event)">
+      <label for="handle">AURA Handle (optional)</label>
+      <input id="handle" type="text" placeholder="@yourhandle" />
+      <label for="emailHash">Registered Email Hash (SHA-256)</label>
+      <input id="emailHash" type="text" required placeholder="Client-derived email hash" />
+      <button type="submit">Preview Verification Request Flow</button>
     </form>
     <div id="status" class="status" role="status"></div>
   </main>
   <script>
-    function submitDeletion(e) {
+    function submitDeletionInfo(e) {
       e.preventDefault();
-      const handle = document.getElementById("handle").value.trim();
       document.getElementById("status").textContent =
-        `Deletion request recorded for ${handle}. Verify via your registered recovery email to complete permanent erasure.`;
+        "This static demo page does not submit or delete any account. In production, it submits POST /v1/account/deletion-requests with your email hash to queue a 24-hour verification link.";
     }
   </script>
 </body>
 </html>
-

@@ -44,6 +44,7 @@ export const DEFAULT_RATE_LIMIT_POLICIES: Record<string, RateLimitPolicy> = {
   typing: { limit: 30, windowMs: 10_000, failClosed: false },
   "reports.create": { limit: 10, windowMs: 300_000, failClosed: true },
   "account.delete": { limit: 5, windowMs: 300_000, failClosed: true },
+  "account.deletion_request": { limit: 5, windowMs: 300_000, failClosed: true },
   "devices.revoke": { limit: 10, windowMs: 60_000, failClosed: true },
   "moods.update": { limit: 20, windowMs: 60_000, failClosed: false },
 };

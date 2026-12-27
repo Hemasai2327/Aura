@@ -487,7 +487,14 @@ test("blocked pair rejoin and send are denied", async () => {
     h.sessionService,
     h.deviceService,
     h.rateLimitService,
-    new ReportService(h.prisma)
+    new ReportService(h.prisma),
+    {
+      deleteAccount: async (p) => {
+        h.gateway.disconnectUserSockets(p.userId);
+        return { status: "deleted", deletedAt: new Date().toISOString(), retainedExceptions: [] };
+      },
+      createExternalDeletionRequest: async () => ({}),
+    }
   );
   await privacy.blockUser(alicePrincipal, UUID.bob);
 
@@ -534,7 +541,14 @@ test("revoked session and revoked device sockets are rejected and disconnected",
     h.sessionService,
     h.deviceService,
     h.rateLimitService,
-    new ReportService(h.prisma)
+    new ReportService(h.prisma),
+    {
+      deleteAccount: async (p) => {
+        h.gateway.disconnectUserSockets(p.userId);
+        return { status: "deleted", deletedAt: new Date().toISOString(), retainedExceptions: [] };
+      },
+      createExternalDeletionRequest: async () => ({}),
+    }
   );
   await privacy.revokeDevice(alicePrincipal, UUID.devAlice2);
 
@@ -605,7 +619,14 @@ test("over-limit requests are denied (429 / socket rate_limited) with no side ef
     h.sessionService,
     h.deviceService,
     strictRateLimit,
-    new ReportService(h.prisma)
+    new ReportService(h.prisma),
+    {
+      deleteAccount: async (p) => {
+        gateway.disconnectUserSockets(p.userId);
+        return { status: "deleted", deletedAt: new Date().toISOString(), retainedExceptions: [] };
+      },
+      createExternalDeletionRequest: async () => ({}),
+    }
   );
   await privacy.reportAbuse(alicePrincipal, { reportedUserId: UUID.bob, reason: "spam" });
   await assert.rejects(
@@ -656,7 +677,14 @@ test("sensitive operation fails closed when rate-limit backend errors", async ()
     h.sessionService,
     h.deviceService,
     failingRateLimit,
-    new ReportService(h.prisma)
+    new ReportService(h.prisma),
+    {
+      deleteAccount: async (p) => {
+        h.gateway.disconnectUserSockets(p.userId);
+        return { status: "deleted", deletedAt: new Date().toISOString(), retainedExceptions: [] };
+      },
+      createExternalDeletionRequest: async () => ({}),
+    }
   );
   await assert.rejects(
     () => privacy.reportAbuse(alicePrincipal, { reportedUserId: UUID.bob, reason: "abuse" }),
@@ -690,7 +718,14 @@ test("cross-account revokeDevice returns 404 with zero side effects and deleteAc
     h.sessionService,
     h.deviceService,
     h.rateLimitService,
-    new ReportService(h.prisma)
+    new ReportService(h.prisma),
+    {
+      deleteAccount: async (p) => {
+        h.gateway.disconnectUserSockets(p.userId);
+        return { status: "deleted", deletedAt: new Date().toISOString(), retainedExceptions: [] };
+      },
+      createExternalDeletionRequest: async () => ({}),
+    }
   );
 
   // Alice tries to revoke Bob's device => 404, ZERO side effects

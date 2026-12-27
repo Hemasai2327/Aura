@@ -1,12 +1,27 @@
-import { Body, Controller, Delete, NotFoundException, Param, Post } from "@nestjs/common";
-import { parseReportAbuseDTO, parseUuidParam, type ReportAbuseDTO } from "@aura/contracts";
+import {
+  Body,
+  Controller,
+  Delete,
+  NotFoundException,
+  Param,
+  Post,
+  Req,
+} from "@nestjs/common";
+import {
+  parseCreateDeletionRequestDTO,
+  parseReportAbuseDTO,
+  parseUuidParam,
+  type CreateDeletionRequestDTO,
+  type ReportAbuseDTO,
+} from "@aura/contracts";
 import { DeviceService } from "../auth/device.service";
-import { CurrentPrincipal, type Principal } from "../auth/principal";
-import { RateLimitService } from "../auth/rate-limit.service";
+import { CurrentPrincipal, Public, type Principal } from "../auth/principal";
+import { extractClientIp, RateLimitService } from "../auth/rate-limit.service";
 import { SessionService } from "../auth/session.service";
 import { SchemaValidationPipe } from "../common/schema-validation.pipe";
 import { PrismaService } from "../prisma.service";
 import { ChatGateway } from "../realtime/chat.gateway";
+import { DeletionService } from "./deletion.service";
 import { ReportService } from "./report.service";
 
 @Controller()
@@ -17,7 +32,8 @@ export class PrivacyController {
     private readonly sessions: SessionService,
     private readonly devices: DeviceService,
     private readonly rateLimit: RateLimitService,
-    private readonly reports: ReportService
+    private readonly reports: ReportService,
+    private readonly deletion: DeletionService
   ) {}
 
   @Post("blocks/:blockedId")
@@ -87,16 +103,27 @@ export class PrivacyController {
     return this.reports.createReport(principal, dto);
   }
 
+  /** Public external deletion request endpoint requiring email verification proof */
+  @Public()
+  @Post("account/deletion-requests")
+  async requestAccountDeletion(
+    @Body(new SchemaValidationPipe(parseCreateDeletionRequestDTO))
+    dto: CreateDeletionRequestDTO,
+    @Req() request?: { ip?: string; socket?: { remoteAddress?: string } }
+  ) {
+    await this.rateLimit.consume("account.deletion_request", {
+      ip: extractClientIp(request),
+    });
+    return this.deletion.createExternalDeletionRequest(dto);
+  }
+
   /** App Store & Google Play mandatory in-app account deletion endpoint */
   @Delete("account")
   async deleteAccount(@CurrentPrincipal() principal: Principal) {
-    await this.devices.assertActiveDevice(principal);
     await this.rateLimit.consume("account.delete", {
       userId: principal.userId,
       deviceId: principal.deviceId,
     });
-    await this.prisma.user.delete({ where: { id: principal.userId } });
-    this.chatGateway.disconnectUserSockets(principal.userId);
-    return { status: "deleted", deletedAt: new Date().toISOString() };
+    return this.deletion.deleteAccount(principal);
   }
 }

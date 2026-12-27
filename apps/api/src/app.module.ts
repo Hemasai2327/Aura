@@ -15,6 +15,7 @@ import { MessageEventsService } from "./messages/message-events.service";
 import { MessagesService } from "./messages/messages.service";
 import { MoodsController } from "./moods/moods.controller";
 import { PrismaService } from "./prisma.service";
+import { DeletionService } from "./privacy/deletion.service";
 import { PrivacyController } from "./privacy/privacy.controller";
 import { ReportService } from "./privacy/report.service";
 import { ChatGateway } from "./realtime/chat.gateway";
@@ -38,6 +39,7 @@ import { OutboxWorker } from "./realtime/outbox-worker";
     DeviceService,
     RateLimitService,
     ReportService,
+    DeletionService,
     MessageEventsService,
     MessagesService,
     OutboxWorker,

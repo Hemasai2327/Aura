@@ -235,7 +235,14 @@ function createHarness() {
     sessionService,
     deviceService,
     rateLimitService,
-    reportService
+    reportService,
+    {
+      deleteAccount: async (p) => {
+        gateway.disconnectUserSockets(p.userId);
+        return { status: "deleted", deletedAt: new Date().toISOString(), retainedExceptions: [] };
+      },
+      createExternalDeletionRequest: async () => ({}),
+    }
   );
 
   return {

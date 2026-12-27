@@ -254,3 +254,18 @@ model AbuseReport {
   expiresAt           DateTime?
   createdAt           DateTime  @default(now())
 }
+
+// External/web account deletion request requiring email verification proof
+model AccountDeletionRequest {
+  id          String    @id @default(uuid())
+  userId      String?
+  emailHash   String
+  tokenHash   String    @unique
+  status      String    @default("pending_verification") // pending_verification | completed | expired | cancelled
+  expiresAt   DateTime
+  completedAt DateTime?
+  createdAt   DateTime  @default(now())
+
+  @@index([emailHash])
+  @@index([status, expiresAt])
+}

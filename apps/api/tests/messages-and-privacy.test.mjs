@@ -261,7 +261,14 @@ test("PrivacyController evicts blocked pair sockets and broadcasts device.revoke
     sessions,
     devices,
     rateLimit,
-    new ReportService(prisma)
+    new ReportService(prisma),
+    {
+      deleteAccount: async (p) => {
+        mockGateway.disconnectUserSockets(p.userId);
+        return { status: "deleted", deletedAt: new Date().toISOString(), retainedExceptions: [] };
+      },
+      createExternalDeletionRequest: async () => ({}),
+    }
   );
   const ananyaPrincipal = { userId: "u-ananya", deviceId: "dev-ananya", sessionId: "sess-ananya" };
   await controller.blockUser(ananyaPrincipal, "u-hemasai");

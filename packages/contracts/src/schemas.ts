@@ -1,4 +1,5 @@
 import type {
+  CreateDeletionRequestDTO,
   CreateSessionDTO,
   EncryptedEnvelopeDTO,
   EncryptedMoodUpdateDTO,
@@ -759,5 +760,34 @@ export function parseRecordReceiptDTO(input: unknown): RecordReceiptDTO {
   return {
     status,
     ...(shareReadReceipts !== undefined ? { shareReadReceipts } : {}),
+  };
+}
+
+const CREATE_DELETION_REQUEST_KEYS = new Set(["emailHash", "handle"]);
+
+export function parseCreateDeletionRequestDTO(input: unknown): CreateDeletionRequestDTO {
+  assertPlainObject(input, "deletionRequest");
+  assertMaxEnvelopeSize(input, MAX_REQUEST_BODY_BYTES);
+  rejectUnknownKeys(input, CREATE_DELETION_REQUEST_KEYS);
+
+  if (typeof input.emailHash !== "string" || !EMAIL_HASH_REGEX.test(input.emailHash.trim())) {
+    throw new SchemaValidationError("Validation failed.", ['Invalid value at "emailHash"']);
+  }
+
+  let handle: string | undefined;
+  if (input.handle !== undefined) {
+    if (typeof input.handle !== "string") {
+      throw new SchemaValidationError("Validation failed.", ['Invalid value at "handle"']);
+    }
+    const normalized = input.handle.trim().replace(/^@/, "");
+    if (!HANDLE_REGEX.test(normalized)) {
+      throw new SchemaValidationError("Validation failed.", ['Invalid value at "handle"']);
+    }
+    handle = normalized.toLowerCase();
+  }
+
+  return {
+    emailHash: input.emailHash.trim(),
+    ...(handle !== undefined ? { handle } : {}),
   };
 }
