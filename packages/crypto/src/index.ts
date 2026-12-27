@@ -39,7 +39,11 @@ export function shouldRotateMoodSenderKey(
   return previousAllowedIds.some((id) => !nextSet.has(id));
 }
 
-export { assertOpaquePushPayload, formatLockScreenNotification } from "./push-notification.js";
+export {
+  assertOpaquePushPayload,
+  assertOpaqueWakeMetadata,
+  formatLockScreenNotification,
+} from "./push-notification.js";
 export { AlphaEnvelopeAdapter, generateAlphaDeviceKeypair } from "./adapters/alpha-envelope.js";
 export { LibsignalAdapterStub } from "./adapters/libsignal.stub.js";
 export {

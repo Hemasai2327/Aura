@@ -18,6 +18,9 @@ import { PrismaService } from "./prisma.service";
 import { DeletionService } from "./privacy/deletion.service";
 import { PrivacyController } from "./privacy/privacy.controller";
 import { ReportService } from "./privacy/report.service";
+import { PushController } from "./push/push.controller";
+import { PushService } from "./push/push.service";
+import { PushWorker } from "./push/push-worker";
 import { ChatGateway } from "./realtime/chat.gateway";
 import { OutboxWorker } from "./realtime/outbox-worker";
 
@@ -30,6 +33,7 @@ import { OutboxWorker } from "./realtime/outbox-worker";
     InvitesController,
     MoodsController,
     PrivacyController,
+    PushController,
   ],
   providers: [
     PrismaService,
@@ -42,6 +46,8 @@ import { OutboxWorker } from "./realtime/outbox-worker";
     DeletionService,
     MessageEventsService,
     MessagesService,
+    PushService,
+    PushWorker,
     OutboxWorker,
     ChatGateway,
     {

@@ -3,7 +3,7 @@ import { Pressable, SafeAreaView, StyleSheet, Switch, Text, View } from "react-n
 import { getPrivacyPref, setPrivacyPref } from "../../src/storage/securePrefs";
 
 export default function ProfileScreen() {
-  const [hideLockContent, setHideLockContent] = useState(false);
+  const [hideLockContent, setHideLockContent] = useState(true);
   const [antiScreenshot, setAntiScreenshot] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState(false);
 
@@ -44,7 +44,10 @@ export default function ProfileScreen() {
         <View style={styles.toggleRow}>
           <View style={styles.toggleText}>
             <Text style={styles.toggleLabel}>Hide content & intent on lock screen</Text>
-            <Text style={styles.toggleHint}>Shows only "New message from Sender"</Text>
+            <Text style={styles.toggleHint}>
+              On by default: push wakes are opaque and lock screens show a generic "New message"
+              notification without message text or intent.
+            </Text>
           </View>
           <Switch value={hideLockContent} onValueChange={toggleHideLock} />
         </View>
@@ -53,7 +56,9 @@ export default function ProfileScreen() {
           <View style={styles.toggleText}>
             <Text style={styles.toggleLabel}>Screen-capture protection</Text>
             <Text style={styles.toggleHint}>
-              Uses Android FLAG_SECURE / iOS capture notice (no app can stop an external camera)
+              Android: best-effort FLAG_SECURE may block screenshots and app-switcher previews.
+              iOS: no universal screenshot prevention; relies on OS notification and privacy
+              controls only. No app can prevent an external camera.
             </Text>
           </View>
           <Switch value={antiScreenshot} onValueChange={toggleAntiScreenshot} />

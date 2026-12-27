@@ -9,6 +9,7 @@ import type {
   RecordReceiptDTO,
   RefreshSessionDTO,
   RegisterDTO,
+  RegisterPushTokenDTO,
   ReportAbuseDTO,
 } from "./index";
 
@@ -789,5 +790,42 @@ export function parseCreateDeletionRequestDTO(input: unknown): CreateDeletionReq
   return {
     emailHash: input.emailHash.trim(),
     ...(handle !== undefined ? { handle } : {}),
+  };
+}
+
+export const MIN_PUSH_TOKEN_LENGTH = 16;
+export const MAX_PUSH_TOKEN_LENGTH = 512;
+
+const REGISTER_PUSH_TOKEN_KEYS = new Set(["token", "platform"]);
+const PUSH_TOKEN_DISALLOWED_CHARS_REGEX = /[\s\x00-\x1f\x7f]/;
+
+export function parseRegisterPushTokenDTO(input: unknown): RegisterPushTokenDTO {
+  assertPlainObject(input, "registerPushToken");
+  assertMaxEnvelopeSize(input, MAX_REQUEST_BODY_BYTES);
+  rejectUnknownKeys(input, REGISTER_PUSH_TOKEN_KEYS);
+
+  if (typeof input.token !== "string") {
+    throw new SchemaValidationError("Validation failed.", ['Expected string at "token"']);
+  }
+  const token = input.token.trim();
+  if (token.length < MIN_PUSH_TOKEN_LENGTH || token.length > MAX_PUSH_TOKEN_LENGTH) {
+    throw new SchemaValidationError("Validation failed.", [
+      `Expected push token length between ${MIN_PUSH_TOKEN_LENGTH} and ${MAX_PUSH_TOKEN_LENGTH} at "token"`,
+    ]);
+  }
+  if (PUSH_TOKEN_DISALLOWED_CHARS_REGEX.test(token)) {
+    throw new SchemaValidationError("Validation failed.", [
+      'Push token must not contain whitespace or control characters at "token"',
+    ]);
+  }
+
+  let platform: RegisterPushTokenDTO["platform"];
+  if (input.platform !== undefined) {
+    platform = parseEnum(input.platform, ALLOWED_PLATFORMS, "platform");
+  }
+
+  return {
+    token,
+    ...(platform !== undefined ? { platform } : {}),
   };
 }

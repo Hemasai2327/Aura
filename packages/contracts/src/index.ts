@@ -242,5 +242,10 @@ export interface DeletionReceipt {
   retainedExceptions: string[];
 }
 
+export interface RegisterPushTokenDTO {
+  token: string;
+  platform?: "ios" | "android" | "web";
+}
+
 export * from "./schemas.js";
 export * from "./events.js";
