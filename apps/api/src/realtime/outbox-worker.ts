@@ -69,7 +69,23 @@ export class OutboxWorker {
     let publishedCount = 0;
 
     for (const row of dueRows) {
-      const event = JSON.parse(row.payloadJson) as MessageEventDTO;
+      let event: MessageEventDTO;
+      try {
+        const parsed = JSON.parse(row.payloadJson) as unknown;
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          throw new Error("payload_not_object");
+        }
+        event = parsed as MessageEventDTO;
+      } catch {
+        await this.prisma.outboxEvent.update({
+          where: { id: row.id },
+          data: {
+            status: "failed",
+            lastError: "malformed_payload",
+          },
+        });
+        continue;
+      }
 
       const suppressionReason = await this.checkFanOutPolicy(
         row.conversationId,

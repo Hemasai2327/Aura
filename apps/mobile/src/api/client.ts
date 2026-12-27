@@ -28,6 +28,30 @@ function assertNotDemoMode(baseUrl?: string): void {
   }
 }
 
+function isEncryptedEnvelopeJson(raw: string): boolean {
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown> | null;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return false;
+    }
+    if (parsed.pendingDraft === true || "draft" in parsed) {
+      return false;
+    }
+    return (
+      typeof parsed.conversationId === "string" &&
+      typeof parsed.clientMsgId === "string" &&
+      typeof parsed.senderDeviceId === "string" &&
+      typeof parsed.cipherVersion === "string" &&
+      typeof parsed.ciphertextB64 === "string" &&
+      typeof parsed.nonceB64 === "string" &&
+      typeof parsed.authTagB64 === "string" &&
+      typeof parsed.keyId === "string"
+    );
+  } catch {
+    return false;
+  }
+}
+
 export class AuraApiClient {
   private readonly crypto = new AlphaEnvelopeAdapter();
   private readonly baseUrl: string;
@@ -92,6 +116,10 @@ export class AuraApiClient {
     const pending = await listOutboxEnvelopes();
     let flushed = 0;
     for (const item of pending) {
+      if (!isEncryptedEnvelopeJson(item.envelopeJson)) {
+        // Never transmit malformed JSON or unencrypted draft sentinels
+        continue;
+      }
       try {
         await this.request<ServerMessageEnvelope>("/messages", {
           method: "POST",
@@ -126,25 +154,40 @@ export class AuraApiClient {
     afterSeq: number,
     localPrivateKeyB64: string
   ): Promise<Array<{ envelope: ServerMessageEnvelope; decrypted: DecryptedMessagePayload }>> {
-    const envelopes = await this.request<ServerMessageEnvelope[]>(
-      `/messages/sync?conversationId=${encodeURIComponent(conversationId)}&afterSeq=${afterSeq}`
-    );
+    const syncResponse = await this.syncMessageEvents(conversationId, afterSeq);
     const out: Array<{ envelope: ServerMessageEnvelope; decrypted: DecryptedMessagePayload }> = [];
-    for (const envelope of envelopes) {
+    for (const event of syncResponse.events) {
+      if (event.eventType === "tombstone") {
+        continue;
+      }
       const decrypted = await this.crypto.decryptMessageEnvelope(
         {
-          conversationId: envelope.conversationId,
-          clientMsgId: envelope.clientMsgId,
-          senderDeviceId: envelope.senderDeviceId,
-          cipherVersion: envelope.cipherVersion,
-          ciphertextB64: envelope.ciphertextB64,
-          nonceB64: envelope.nonceB64,
-          authTagB64: envelope.authTagB64,
-          keyId: envelope.keyId,
-          createdAtClient: envelope.createdAt,
+          conversationId: event.conversationId,
+          clientMsgId: event.clientMsgId,
+          senderDeviceId: event.senderDeviceId,
+          cipherVersion: event.cipherVersion,
+          ciphertextB64: event.ciphertextB64,
+          nonceB64: event.nonceB64,
+          authTagB64: event.authTagB64,
+          keyId: event.keyId,
+          createdAtClient: event.createdAt,
         },
         localPrivateKeyB64
       );
+      const envelope: ServerMessageEnvelope = {
+        id: event.messageId,
+        conversationId: event.conversationId,
+        clientMsgId: event.clientMsgId,
+        serverSeq: event.eventSeq,
+        senderUserId: event.senderUserId,
+        senderDeviceId: event.senderDeviceId,
+        cipherVersion: event.cipherVersion,
+        ciphertextB64: event.ciphertextB64,
+        nonceB64: event.nonceB64,
+        authTagB64: event.authTagB64,
+        keyId: event.keyId,
+        createdAt: event.createdAt,
+      };
       out.push({ envelope, decrypted });
     }
     return out;

@@ -8,7 +8,7 @@ import { getClientConfig } from "../src/config/env.ts";
 
 const MOBILE_ROOT = resolve(import.meta.dirname, "..");
 
-function loadAuraApiClient() {
+function loadAuraApiClient(options = {}) {
   const source = readFileSync(resolve(MOBILE_ROOT, "src/api/client.ts"), "utf8");
   const { outputText } = ts.transpileModule(source, {
     compilerOptions: {
@@ -26,12 +26,15 @@ function loadAuraApiClient() {
     if (id === "../storage/localDb") {
       return {
         enqueueOutboxEnvelope: async () => {},
-        listOutboxEnvelopes: async () => [],
-        removeOutboxEnvelope: async () => {},
+        listOutboxEnvelopes: options.listOutboxEnvelopes ?? (async () => []),
+        removeOutboxEnvelope: options.removeOutboxEnvelope ?? (async () => {}),
       };
     }
     if (id === "@aura/crypto") {
-      return { AlphaEnvelopeAdapter: class {} };
+      return {
+        AlphaEnvelopeAdapter:
+          options.AlphaEnvelopeAdapter ?? class {},
+      };
     }
     return localRequire(id);
   };
@@ -74,5 +77,144 @@ test("AuraApiClient.createSession enforces demo-mode guard", async () => {
     } else {
       process.env.EXPO_PUBLIC_DEMO_MODE = prevDemo;
     }
+  }
+});
+
+test("AuraApiClient.syncAndDecrypt consumes MessageSyncResponse and skips tombstone events", async () => {
+  const decryptedCalls = [];
+  class FakeCrypto {
+    async decryptMessageEnvelope(env) {
+      decryptedCalls.push(env.clientMsgId);
+      return {
+        schemaVersion: 1,
+        subtype: "text",
+        messageId: env.clientMsgId,
+        text: Buffer.from(env.ciphertextB64, "base64").toString("utf8"),
+      };
+    }
+  }
+  const AuraApiClient = loadAuraApiClient({ AlphaEnvelopeAdapter: FakeCrypto });
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    assert.match(String(url), /\/messages\/sync\?conversationId=conv-1&afterSeq=2/);
+    return new Response(
+      JSON.stringify({
+        events: [
+          {
+            eventId: "evt-3",
+            conversationId: "conv-1",
+            messageId: "msg-3",
+            clientMsgId: "client-3",
+            eventSeq: 3,
+            eventType: "create",
+            version: 1,
+            senderUserId: "peer-1",
+            senderDeviceId: "dev-2",
+            cipherVersion: "alpha-envelope-v1",
+            ciphertextB64: Buffer.from("hello").toString("base64"),
+            nonceB64: "AAAAAAAAAAAAAAAA",
+            authTagB64: "AAAAAAAAAAAAAAAAAAAAAA==",
+            keyId: "key-1",
+            deletedAt: null,
+            createdAt: "2026-12-27T00:00:00.000Z",
+          },
+          {
+            eventId: "evt-4",
+            conversationId: "conv-1",
+            messageId: "msg-3",
+            clientMsgId: "client-3",
+            eventSeq: 4,
+            eventType: "tombstone",
+            version: 2,
+            senderUserId: "peer-1",
+            senderDeviceId: "dev-2",
+            cipherVersion: "alpha-envelope-v1",
+            ciphertextB64: "",
+            nonceB64: "",
+            authTagB64: "",
+            keyId: "key-1",
+            deletedAt: "2026-12-27T00:01:00.000Z",
+            createdAt: "2026-12-27T00:01:00.000Z",
+          },
+        ],
+        latestEventSeq: 4,
+        resyncRequired: false,
+      }),
+      { status: 200, headers: { "content-type": "application/json" } }
+    );
+  };
+
+  try {
+    const client = new AuraApiClient(
+      "dev-1",
+      "a".repeat(40),
+      "https://api.aura.example/v1"
+    );
+    const out = await client.syncAndDecrypt("conv-1", 2, "local-priv-key");
+    assert.deepEqual(decryptedCalls, ["client-3"]);
+    assert.equal(out.length, 1);
+    assert.equal(out[0].envelope.id, "msg-3");
+    assert.equal(out[0].envelope.serverSeq, 3);
+    assert.equal(out[0].decrypted.text, "hello");
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test("AuraApiClient.flushOutbox skips malformed or pendingDraft entries without transmitting plaintext", async () => {
+  const postedBodies = [];
+  const removed = [];
+  const validEnvelope = {
+    conversationId: "conv-1",
+    clientMsgId: "enc-1",
+    senderDeviceId: "dev-1",
+    cipherVersion: "alpha-envelope-v1",
+    ciphertextB64: "Y3Qx",
+    nonceB64: "bm9uY2Ux",
+    authTagB64: "dGFnMQ==",
+    keyId: "key-1",
+    createdAtClient: "2026-12-27T00:00:00.000Z",
+  };
+  const AuraApiClient = loadAuraApiClient({
+    listOutboxEnvelopes: async () => [
+      {
+        clientMsgId: "draft-1",
+        envelopeJson: JSON.stringify({
+          pendingDraft: true,
+          clientMsgId: "draft-1",
+          conversationId: "conv-1",
+          draft: { text: "plaintext secret" },
+        }),
+      },
+      { clientMsgId: "bad-json", envelopeJson: "{not-json" },
+      { clientMsgId: "enc-1", envelopeJson: JSON.stringify(validEnvelope) },
+    ],
+    removeOutboxEnvelope: async (id) => {
+      removed.push(id);
+    },
+  });
+
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, init) => {
+    postedBodies.push(String(init?.body ?? ""));
+    return new Response(JSON.stringify({ id: "srv-1", ...validEnvelope }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  };
+
+  try {
+    const client = new AuraApiClient(
+      "dev-1",
+      "a".repeat(40),
+      "https://api.aura.example/v1"
+    );
+    const flushed = await client.flushOutbox();
+    assert.equal(flushed, 1);
+    assert.equal(postedBodies.length, 1);
+    assert.equal(postedBodies[0].includes("plaintext secret"), false);
+    assert.deepEqual(removed, ["enc-1"]);
+  } finally {
+    globalThis.fetch = prevFetch;
   }
 });

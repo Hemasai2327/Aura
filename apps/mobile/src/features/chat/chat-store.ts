@@ -207,6 +207,7 @@ export function createChatStore(initialSnapshot?: ChatStoreSnapshot): ChatStore 
         tombstoned,
         deletedAt: tombstoned ? (existing.deletedAt ?? incoming.deletedAt ?? null) : null,
         text: tombstoned ? "" : incoming.text,
+        intent: tombstoned ? undefined : incoming.intent,
         status: mergedStatus,
         createdAt: Math.min(existing.createdAt, incoming.createdAt),
         updatedAt: Math.max(existing.updatedAt, incoming.updatedAt),

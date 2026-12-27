@@ -47,6 +47,7 @@ export interface OutboxEntry {
   nextRetryAt?: number;
   lastError?: string;
   lastErrorStatus?: number;
+  nonRetryable?: boolean;
   createdAt: number;
   updatedAt: number;
 }
@@ -75,7 +76,9 @@ export function extractHttpStatus(error: unknown): number | undefined {
     return record.statusCode;
   }
   if (typeof record.message === "string") {
-    const match = record.message.match(/\b(?:AURA\s+(?:API|Auth|Refresh)\s+)?([45]\d{2})\b/i);
+    const match = record.message.match(
+      /(?:AURA\s+(?:API|Auth|Refresh)|HTTP|status(?:\s+code)?)\s*[:=]?\s*([45]\d{2})\b/i
+    );
     if (match) {
       return Number(match[1]);
     }

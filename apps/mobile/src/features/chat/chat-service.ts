@@ -165,7 +165,7 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
       if (existingMsg) {
         deps.chatStore.upsertMessage({
           ...existingMsg,
-          status: "pending",
+          status: existingMsg.status === "failed" ? "failed" : "pending",
           errorMessage: waitingReason,
           updatedAt: ts,
         });
@@ -225,6 +225,7 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
         status: "pending",
         lastError: undefined,
         lastErrorStatus: undefined,
+        nonRetryable: undefined,
         updatedAt: ts,
       };
       deps.chatStore.upsertOutboxEntry(encryptedEntry);
@@ -253,6 +254,7 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
         ...entry,
         status: "failed",
         lastError: errorMessage,
+        nonRetryable: true,
         updatedAt: ts,
       };
       deps.chatStore.upsertOutboxEntry(failedEntry);
@@ -284,7 +286,10 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
         return;
       }
 
-      if (rawEntry.status === "failed" && rawEntry.lastErrorStatus !== undefined) {
+      if (
+        rawEntry.status === "failed" &&
+        (rawEntry.nonRetryable === true || rawEntry.lastErrorStatus !== undefined)
+      ) {
         // Non-retryable error requires explicit user action
         break;
       }
@@ -465,12 +470,6 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
       };
       deps.chatStore.upsertOutboxEntry(entry);
 
-      // Persist durable marker before network/key lookup so draft survives restarts
-      await deps.accountStore.enqueueOutboxEnvelope(
-        clientMsgId,
-        conversationId,
-        JSON.stringify({ pendingDraft: true, clientMsgId, conversationId, draft })
-      );
       if (deps.accountStore.saveLocalMessage) {
         await deps.accountStore.saveLocalMessage({
           id: clientMsgId,
@@ -553,19 +552,52 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
         const lastSeq = deps.chatStore.getLastAppliedEventSeq(conversationId);
         if (!options?.skipGapSync && detectEventGap(lastSeq, event.eventSeq)) {
           result.gapDetected = true;
-          const syncRes = await deps.syncEvents(conversationId, lastSeq, {
-            signal: abortController.signal,
-          });
+          const MAX_GAP_SYNC_PAGES = 10;
+          let currentAfterSeq = lastSeq;
+          let gapClosed = false;
+
+          for (let page = 0; page < MAX_GAP_SYNC_PAGES; page += 1) {
+            const syncRes = await deps.syncEvents(conversationId, currentAfterSeq, {
+              signal: abortController.signal,
+            });
+            if (isEpochStale(epoch)) {
+              break;
+            }
+            if (syncRes.resyncRequired === true) {
+              result.resyncRequired = true;
+              break;
+            }
+            if (syncRes.events.length === 0) {
+              break;
+            }
+
+            const repaired = await this.reconcileEvents(conversationId, syncRes.events, {
+              skipGapSync: true,
+            });
+            result.appliedCount += repaired.appliedCount;
+            result.duplicateCount += repaired.duplicateCount;
+            result.ignoredTombstoneCount += repaired.ignoredTombstoneCount;
+
+            const nextAfterSeq = deps.chatStore.getLastAppliedEventSeq(conversationId);
+            if (!detectEventGap(nextAfterSeq, event.eventSeq)) {
+              gapClosed = true;
+              break;
+            }
+            if (nextAfterSeq <= currentAfterSeq) {
+              break;
+            }
+            currentAfterSeq = nextAfterSeq;
+          }
+
           if (isEpochStale(epoch)) {
             break;
           }
-          result.resyncRequired = syncRes.resyncRequired;
-          const repaired = await this.reconcileEvents(conversationId, syncRes.events, {
-            skipGapSync: true,
-          });
-          result.appliedCount += repaired.appliedCount;
-          result.duplicateCount += repaired.duplicateCount;
-          result.ignoredTombstoneCount += repaired.ignoredTombstoneCount;
+
+          if (!gapClosed || result.resyncRequired) {
+            result.resyncRequired = true;
+            break;
+          }
+
           result.gapRepaired = true;
 
           if (deps.chatStore.hasAppliedEvent(conversationId, event.eventId)) {
@@ -597,7 +629,7 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
             senderUserId: event.senderUserId,
             senderDeviceId: event.senderDeviceId,
             text: "",
-            intent: existing?.intent,
+            intent: undefined,
             status: advanceMessageStatus(existing?.status ?? "delivered", "delivered", {
               tombstoned: existing?.tombstoned,
             }),

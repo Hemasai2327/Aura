@@ -1,4 +1,5 @@
 import {
+  ConflictException,
   ForbiddenException,
   Optional,
   ServiceUnavailableException,
@@ -264,6 +265,9 @@ export class ChatGateway implements OnGatewayConnection {
     } catch (err) {
       if (err instanceof ForbiddenException) {
         return { error: "forbidden" };
+      }
+      if (err instanceof ConflictException) {
+        return { error: "conflict", statusCode: 409, message: err.message };
       }
       throw err;
     }

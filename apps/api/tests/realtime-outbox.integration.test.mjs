@@ -496,3 +496,46 @@ test("no post-block fan-out on pending outbox event", async () => {
   assert.equal(h.state.outboxEvents[0].status, "published");
   assert.match(h.state.outboxEvents[0].lastError ?? "", /blocked/);
 });
+
+test("ChatGateway.handleSend handles ConflictException cleanly with 409 response", async () => {
+  const { ConflictException } = await import("@nestjs/common");
+  const h = createHarness();
+  const aliceSocket = createMockSocket(alicePrincipal);
+  h.messagesService.submitMessage = async () => {
+    throw new ConflictException("Duplicate clientMsgId with mismatched payload");
+  };
+
+  const res = await h.gateway.handleSend(aliceSocket, makeEnvelope());
+  assert.deepEqual(res, {
+    error: "conflict",
+    statusCode: 409,
+    message: "Duplicate clientMsgId with mismatched payload",
+  });
+});
+
+test("OutboxWorker.publishPendingEvents marks malformed payloadJson as failed and continues batch", async () => {
+  const h = createHarness();
+  // Seed a malformed outbox row with lower eventSeq before a valid message
+  h.state.outboxEvents.push({
+    id: "out-bad",
+    conversationId: UUID.conv1,
+    eventId: "evt-bad",
+    eventSeq: 0,
+    payloadJson: "{not valid json",
+    status: "pending",
+    attempts: 0,
+    nextAttemptAt: new Date(0),
+    createdAt: new Date(),
+  });
+  await h.messagesController.send(alicePrincipal, makeEnvelope());
+
+  const publishedCount = await h.outboxWorker.publishPendingEvents();
+  assert.equal(publishedCount, 1);
+
+  const badRow = h.state.outboxEvents.find((r) => r.id === "out-bad");
+  assert.equal(badRow.status, "failed");
+  assert.equal(badRow.lastError, "malformed_payload");
+
+  const goodRow = h.state.outboxEvents.find((r) => r.id !== "out-bad");
+  assert.equal(goodRow.status, "published");
+});

@@ -640,3 +640,223 @@ test("session change cancels old queue without leaking into the new session", as
   assert.equal(newChatStore.getMessages("conv-1").length, 1);
   assert.equal(newChatStore.getMessages("conv-1")[0].text, "from new session");
 });
+
+test("partial or empty gap repair does not skip missing sequence numbers or mark gapRepaired", async () => {
+  const { createChatStore, createChatService } = loadChatModules();
+  const accountStore = createInMemoryAccountStore("user-1");
+  const chatStore = createChatStore();
+  let syncAttempts = 0;
+
+  const service = createChatService({
+    accountStore,
+    chatStore,
+    currentUserId: "user-1",
+    currentDeviceId: "dev-1",
+    getPeerKeyBundle: async () => "peer-key-b64",
+    encryptMessage: async (input) => makeEnvelope(input),
+    decryptEvent: async (ev) => ({
+      text: Buffer.from(ev.ciphertextB64, "base64").toString("utf8"),
+    }),
+    sendEnvelope: async () => {
+      throw new Error("unused");
+    },
+    syncEvents: async () => {
+      syncAttempts += 1;
+      // Only returns event 2 on first call, missing event 3 before incoming event 4
+      if (syncAttempts === 1) {
+        return {
+          events: [
+            makeEvent({
+              eventId: "evt-2",
+              messageId: "m-2",
+              clientMsgId: "c-2",
+              eventSeq: 2,
+              senderUserId: "peer-1",
+              ciphertextB64: Buffer.from("two").toString("base64"),
+            }),
+          ],
+          latestEventSeq: 4,
+          resyncRequired: false,
+        };
+      }
+      return { events: [], latestEventSeq: 4, resyncRequired: false };
+    },
+  });
+
+  await service.reconcileEvents("conv-1", [
+    makeEvent({
+      eventId: "evt-1",
+      messageId: "m-1",
+      clientMsgId: "c-1",
+      eventSeq: 1,
+      senderUserId: "peer-1",
+      ciphertextB64: Buffer.from("one").toString("base64"),
+    }),
+  ]);
+
+  const result = await service.reconcileEvents("conv-1", [
+    makeEvent({
+      eventId: "evt-4",
+      messageId: "m-4",
+      clientMsgId: "c-4",
+      eventSeq: 4,
+      senderUserId: "peer-1",
+      ciphertextB64: Buffer.from("four").toString("base64"),
+    }),
+  ]);
+
+  assert.equal(syncAttempts, 2);
+  assert.equal(result.gapDetected, true);
+  assert.equal(result.gapRepaired, false);
+  assert.equal(result.resyncRequired, true);
+  assert.equal(result.lastAppliedEventSeq, 2);
+  assert.equal(chatStore.hasAppliedEvent("conv-1", "evt-4"), false);
+  assert.deepEqual(
+    chatStore.getMessages("conv-1").map((m) => m.text),
+    ["one", "two"]
+  );
+});
+
+test("sendDraft never writes plaintext pendingDraft sentinel to accountStore.enqueueOutboxEnvelope", async () => {
+  const { createChatStore, createChatService } = loadChatModules();
+  const enqueued = [];
+  const accountStore = {
+    ...createInMemoryAccountStore("user-1"),
+    async enqueueOutboxEnvelope(clientMsgId, conversationId, envelopeJson) {
+      enqueued.push({ clientMsgId, conversationId, envelopeJson });
+    },
+  };
+  const chatStore = createChatStore();
+
+  const service = createChatService({
+    accountStore,
+    chatStore,
+    currentUserId: "user-1",
+    currentDeviceId: "dev-1",
+    getPeerKeyBundle: async () => null,
+    encryptMessage: async (input) => makeEnvelope(input),
+    sendEnvelope: async () => {
+      throw new Error("should not be called");
+    },
+    syncEvents: async () => ({ events: [], latestEventSeq: 0, resyncRequired: false }),
+    randomUUID: () => "draft-secret-1",
+  });
+
+  await service.sendDraft("conv-1", { text: "super secret plaintext" });
+  assert.equal(enqueued.length, 0);
+  assert.equal(accountStore.savedMessages.get("draft-secret-1")?.text, "super secret plaintext");
+});
+
+test("extractHttpStatus ignores bare 3-digit numbers without an explicit status prefix", () => {
+  const { extractHttpStatus, isRetryableSendError } = loadChatModules();
+
+  assert.equal(extractHttpStatus(new Error("payload exceeded 400 bytes")), undefined);
+  assert.equal(extractHttpStatus(new Error("retry window 500 ms")), undefined);
+  assert.equal(isRetryableSendError(new Error("payload exceeded 400 bytes")), true);
+
+  assert.equal(extractHttpStatus(new Error("AURA API 409: conflict")), 409);
+  assert.equal(extractHttpStatus(new Error("AURA Auth 401: denied")), 401);
+  assert.equal(extractHttpStatus(new Error("AURA Refresh 503: down")), 503);
+  assert.equal(extractHttpStatus(new Error("HTTP 429: too many requests")), 429);
+  assert.equal(extractHttpStatus(new Error("status code: 403")), 403);
+  assert.equal(extractHttpStatus(new Error("status=502")), 502);
+});
+
+test("encryption failure is not retried on subsequent flushOutbox, missing peer key preserves failed status, and tombstone clears intent", async () => {
+  const { createChatStore, createChatService } = loadChatModules();
+  const accountStore = createInMemoryAccountStore("user-1");
+  const chatStore = createChatStore();
+  let encryptCalls = 0;
+
+  const service = createChatService({
+    accountStore,
+    chatStore,
+    currentUserId: "user-1",
+    currentDeviceId: "dev-1",
+    getPeerKeyBundle: async () => "peer-key-b64",
+    encryptMessage: async () => {
+      encryptCalls += 1;
+      throw new Error("invalid key material");
+    },
+    sendEnvelope: async () => {
+      throw new Error("unused");
+    },
+    syncEvents: async () => ({ events: [], latestEventSeq: 0, resyncRequired: false }),
+    randomUUID: () => "enc-fail-1",
+  });
+
+  await service.sendDraft("conv-1", { text: "cannot encrypt", intent: "care" });
+  assert.equal(encryptCalls, 1);
+  assert.equal(chatStore.findMessage("conv-1", { clientMsgId: "enc-fail-1" }).status, "failed");
+
+  // Subsequent flush must skip the non-retryable encryption failure
+  await service.flushOutbox("conv-1");
+  assert.equal(encryptCalls, 1);
+
+  // Missing peer key must preserve existing "failed" status
+  const store2 = createChatStore();
+  const accountStore2 = createInMemoryAccountStore("user-1");
+  const svc2 = createChatService({
+    accountStore: accountStore2,
+    chatStore: store2,
+    currentUserId: "user-1",
+    currentDeviceId: "dev-1",
+    getPeerKeyBundle: async () => null,
+    encryptMessage: async (input) => makeEnvelope(input),
+    sendEnvelope: async () => {
+      throw new Error("unused");
+    },
+    syncEvents: async () => ({ events: [], latestEventSeq: 0, resyncRequired: false }),
+    randomUUID: () => "failed-no-key",
+  });
+  store2.upsertMessage({
+    clientMsgId: "failed-no-key",
+    conversationId: "conv-1",
+    sender: "me",
+    text: "hi",
+    intent: "care",
+    status: "failed",
+    version: 1,
+    tombstoned: false,
+    retryCount: 1,
+    createdAt: 1,
+    updatedAt: 1,
+  });
+  store2.upsertOutboxEntry({
+    clientMsgId: "failed-no-key",
+    conversationId: "conv-1",
+    draft: { text: "hi", clientMsgId: "failed-no-key", intent: "care" },
+    status: "pending",
+    retryCount: 1,
+    createdAt: 1,
+    updatedAt: 1,
+  });
+  await svc2.flushOutbox("conv-1");
+  assert.equal(store2.findMessage("conv-1", { clientMsgId: "failed-no-key" }).status, "failed");
+
+  // Tombstone clears intent both in reconcileEvents and chatStore.upsertMessage
+  await svc2.reconcileEvents("conv-1", [
+    makeEvent({
+      eventId: "evt-tomb-1",
+      messageId: "srv-tomb-1",
+      clientMsgId: "failed-no-key",
+      eventSeq: 1,
+      eventType: "tombstone",
+      version: 2,
+      senderUserId: "user-1",
+      deletedAt: "2026-12-27T00:01:00.000Z",
+    }),
+  ]);
+  const tombstoned = store2.findMessage("conv-1", { clientMsgId: "failed-no-key" });
+  assert.equal(tombstoned.tombstoned, true);
+  assert.equal(tombstoned.text, "");
+  assert.equal(tombstoned.intent, undefined);
+
+  // Re-upserting with an intent cannot restore intent on a tombstoned message
+  store2.upsertMessage({
+    ...tombstoned,
+    intent: "care",
+    text: "should stay empty",
+  });
+  assert.equal(store2.findMessage("conv-1", { clientMsgId: "failed-no-key" }).intent, undefined);
+});
