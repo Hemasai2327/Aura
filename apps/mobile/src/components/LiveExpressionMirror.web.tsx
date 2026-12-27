@@ -59,6 +59,9 @@ function extractLandmarkConfidence(result: {
     if (visibilityScores.length > 0) {
       return visibilityScores.reduce((sum, s) => sum + s, 0) / visibilityScores.length;
     }
+    // MediaPipe FaceLandmarker omits per-landmark visibility/presence on some models
+    // after applying minFaceDetection/Presence/TrackingConfidence=MIN_LANDMARK_CONFIDENCE.
+    return MIN_LANDMARK_CONFIDENCE;
   }
   return 0;
 }
@@ -302,6 +305,11 @@ export function LiveExpressionMirror({
                   );
                   // Never auto-publishes mood; parent receives suggestion only for preview/explicit send.
                   onExpression(mapped, evalRes.statusMessage);
+                } else {
+                  latestRawRef.current = {};
+                  setRig(NEUTRAL_RIG);
+                  setActivePreset("neutral");
+                  setStatus(evalRes.statusMessage);
                 }
               } else {
                 // Face loss: clear ephemeral buffers and reset avatar rig to neutral.
