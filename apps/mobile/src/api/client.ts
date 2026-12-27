@@ -6,6 +6,7 @@ import type {
   CreateSessionDTO,
   DecryptedMessagePayload,
   EncryptedMoodUpdateDTO,
+  MessageSyncResponse,
   ReportAbuseDTO,
   ServerMessageEnvelope,
 } from "@aura/contracts";
@@ -103,6 +104,21 @@ export class AuraApiClient {
       }
     }
     return flushed;
+  }
+
+  syncMessageEvents(
+    conversationId: string,
+    afterSeq: number,
+    limit?: number
+  ): Promise<MessageSyncResponse> {
+    const query = new URLSearchParams({
+      conversationId,
+      afterSeq: String(afterSeq),
+    });
+    if (limit !== undefined) {
+      query.set("limit", String(limit));
+    }
+    return this.request<MessageSyncResponse>(`/messages/sync?${query.toString()}`);
   }
 
   async syncAndDecrypt(
