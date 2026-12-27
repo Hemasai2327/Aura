@@ -1,11 +1,23 @@
 import { useEffect, useState } from "react";
 import { Pressable, SafeAreaView, StyleSheet, Switch, Text, View } from "react-native";
-import { getPrivacyPref, setPrivacyPref } from "../../src/storage/securePrefs";
+import { AuraApiClient } from "../../src/api/client";
+import { getClientConfig } from "../../src/config/env";
+import { executeAccountDeletion } from "../../src/features/privacy/delete-account";
+import { clearAccountData } from "../../src/storage/localDb";
+import {
+  clearSession,
+  getPrivacyPref,
+  getSessionTokens,
+  getStoredSession,
+  setPrivacyPref,
+} from "../../src/storage/securePrefs";
 
 export default function ProfileScreen() {
   const [hideLockContent, setHideLockContent] = useState(true);
   const [antiScreenshot, setAntiScreenshot] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteStatus, setDeleteStatus] = useState<string | null>(null);
 
   useEffect(() => {
     void (async () => {
@@ -30,6 +42,57 @@ export default function ProfileScreen() {
   function toggleAntiScreenshot(val: boolean) {
     setAntiScreenshot(val);
     void setPrivacyPref("antiScreenshot", val).catch(() => {});
+  }
+
+  async function handleDeletePress() {
+    if (deleting) return;
+    if (!deleteConfirm) {
+      setDeleteStatus(null);
+      setDeleteConfirm(true);
+      return;
+    }
+
+    setDeleting(true);
+    setDeleteStatus("Deleting account on server...");
+    try {
+      const [session, tokens] = await Promise.all([
+        getStoredSession(),
+        getSessionTokens(),
+      ]);
+      if (!session || !tokens?.accessToken) {
+        setDeleteConfirm(false);
+        setDeleteStatus(
+          "You must be signed in online to delete your account. Local data was preserved."
+        );
+        return;
+      }
+
+      const config = getClientConfig();
+      const api = new AuraApiClient(session.deviceId, tokens.accessToken, config.apiBaseUrl);
+      const result = await executeAccountDeletion({
+        deleteRemoteAccount: () => api.deleteAccount(),
+        clearLocalAccountData: async () => {
+          await clearAccountData(session.userId);
+          await clearSession(session.userId);
+        },
+      });
+
+      setDeleteConfirm(false);
+      if (result.ok) {
+        setDeleteStatus("Account deleted and local data cleared.");
+      } else {
+        setDeleteStatus(result.error);
+      }
+    } catch (err) {
+      setDeleteConfirm(false);
+      const message =
+        err instanceof Error && err.message.trim().length > 0
+          ? err.message
+          : "Account deletion failed. Local data was preserved.";
+      setDeleteStatus(message);
+    } finally {
+      setDeleting(false);
+    }
   }
 
   return (
@@ -67,15 +130,21 @@ export default function ProfileScreen() {
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Delete account and data"
+          disabled={deleting}
           style={[styles.deleteBtn, deleteConfirm && styles.deleteBtnConfirm]}
-          onPress={() => setDeleteConfirm((prev) => !prev)}
+          onPress={() => {
+            void handleDeletePress();
+          }}
         >
           <Text style={styles.deleteText}>
-            {deleteConfirm
-              ? "Tap again to confirm permanent DELETE /v1/account"
-              : "Delete Account & Data"}
+            {deleting
+              ? "Deleting Account..."
+              : deleteConfirm
+                ? "Tap again to confirm permanent DELETE /v1/account"
+                : "Delete Account & Data"}
           </Text>
         </Pressable>
+        {deleteStatus ? <Text style={styles.statusText}>{deleteStatus}</Text> : null}
       </View>
     </SafeAreaView>
   );
@@ -100,4 +169,5 @@ const styles = StyleSheet.create({
   },
   deleteBtnConfirm: { backgroundColor: "#5C1E33" },
   deleteText: { color: "#F5F2FF", fontSize: 14, fontWeight: "700" },
+  statusText: { color: "#DED8F7", fontSize: 12, lineHeight: 18 },
 });

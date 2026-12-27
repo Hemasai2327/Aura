@@ -39,6 +39,7 @@ function createFakePrisma(initialDevices = []) {
           if (where.id && d.id !== where.id) continue;
           if (where.userId && d.userId !== where.userId) continue;
           if (where.revokedAt === null && d.revokedAt !== null) continue;
+          if (where.pushToken !== undefined && d.pushToken !== where.pushToken) continue;
           devices.set(id, { ...d, ...data });
           count += 1;
         }
@@ -194,6 +195,36 @@ test("PushService clears token automatically on InvalidToken or Unregistered err
   assert.equal(r2.status, "token_cleared");
   assert.equal(r2.tokenCleared, true);
   assert.equal(prisma.devices.get("dev-unreg").pushToken, null);
+});
+
+test("PushService does NOT clear freshly rotated token T2 when stale token T1 fails", async () => {
+  const prisma = createFakePrisma([
+    { id: "dev-race", userId: "u1", platform: "ios", pushToken: "tok-T1-111111111111111", revokedAt: null },
+  ]);
+
+  const provider = {
+    sendOpaqueWake: async (req) => {
+      assert.equal(req.token, "tok-T1-111111111111111");
+      // Simulate concurrent token rotation T1 -> T2 while push send for T1 is in flight.
+      const device = prisma.devices.get("dev-race");
+      prisma.devices.set("dev-race", { ...device, pushToken: "tok-T2-222222222222222" });
+      throw new PushProviderError("InvalidToken", "BadDeviceToken");
+    },
+  };
+
+  const push = new PushService(prisma, provider);
+  const res = await push.dispatchOpaqueWake("dev-race", "e-race");
+
+  assert.equal(res.status, "token_cleared");
+  assert.equal(prisma.devices.get("dev-race").pushToken, "tok-T2-222222222222222");
+
+  // Direct clearTokenForDevice call with stale token must also preserve T2.
+  await push.clearTokenForDevice("dev-race", "tok-T1-111111111111111");
+  assert.equal(prisma.devices.get("dev-race").pushToken, "tok-T2-222222222222222");
+
+  // Direct clearTokenForDevice call with matching token clears T2.
+  await push.clearTokenForDevice("dev-race", "tok-T2-222222222222222");
+  assert.equal(prisma.devices.get("dev-race").pushToken, null);
 });
 
 test("PushWorker retries transient failures with backoff and stops on InvalidToken", async () => {

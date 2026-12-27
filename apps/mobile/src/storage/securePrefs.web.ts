@@ -105,9 +105,13 @@ export async function updateStoredSession(patch: Partial<StoredSession>): Promis
 export async function getPrivacyPref(key: "hideLockContent" | "antiScreenshot"): Promise<boolean> {
   const storeKey = key === "hideLockContent" ? HIDE_LOCK_KEY : ANTI_SCREENSHOT_KEY;
   try {
-    return globalThis.localStorage?.getItem(storeKey) === "true";
+    const val = globalThis.localStorage?.getItem(storeKey) ?? null;
+    if (key === "hideLockContent") {
+      return val !== "false";
+    }
+    return val === "true";
   } catch {
-    return false;
+    return key === "hideLockContent";
   }
 }
 

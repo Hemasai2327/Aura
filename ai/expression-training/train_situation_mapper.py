@@ -15,7 +15,6 @@ from typing import Iterable, List, Set, Tuple
 import cv2
 import numpy as np
 from sklearn.neural_network import MLPClassifier
-from sklearn.model_selection import train_test_split
 from sklearn.metrics import classification_report
 
 SITUATIONS = ["casual", "busy_work", "late_night", "playful"]
@@ -116,25 +115,36 @@ def train_and_export(dataset_path: Path, onnx_out: Path) -> None:
     records = [json.loads(line) for line in dataset_path.read_text().splitlines() if line.strip()]
     x, y = build_features(records)
 
-    if records and all("participant_id" in rec for rec in records):
-        participants = sorted({str(rec["participant_id"]) for rec in records})
-        if len(participants) < 3:
-            raise ValueError("Participant-disjoint split requires at least 3 distinct participants.")
-        split_train_end = max(1, int(len(participants) * 0.6))
-        split_val_end = max(split_train_end + 1, int(len(participants) * 0.8))
-        if split_val_end >= len(participants):
-            split_val_end = len(participants) - 1
-        train_ids = set(participants[:split_train_end])
-        val_ids = set(participants[split_train_end:split_val_end])
-        test_ids = set(participants[split_val_end:])
-        assert_participant_disjoint(train_ids, val_ids, test_ids)
+    if not records:
+        raise ValueError("Dataset is empty; participant-disjoint split requires labeled records.")
 
-        train_mask = np.array([str(r["participant_id"]) in train_ids for r in records])
-        val_mask = np.array([str(r["participant_id"]) in val_ids for r in records])
-        x_train, y_train = x[train_mask], y[train_mask]
-        x_val, y_val = x[val_mask], y[val_mask]
-    else:
-        x_train, x_val, y_train, y_val = train_test_split(x, y, test_size=0.2, random_state=42, stratify=y)
+    invalid_rows = [
+        idx
+        for idx, rec in enumerate(records)
+        if not isinstance(rec.get("participant_id"), str) or not rec["participant_id"].strip()
+    ]
+    if invalid_rows:
+        raise ValueError(
+            "Every record must include a non-empty string 'participant_id'; "
+            f"missing or invalid at row(s): {invalid_rows[:5]}"
+        )
+
+    participants = sorted({rec["participant_id"].strip() for rec in records})
+    if len(participants) < 3:
+        raise ValueError("Participant-disjoint split requires at least 3 distinct participants.")
+    split_train_end = max(1, int(len(participants) * 0.6))
+    split_val_end = max(split_train_end + 1, int(len(participants) * 0.8))
+    if split_val_end >= len(participants):
+        split_val_end = len(participants) - 1
+    train_ids = set(participants[:split_train_end])
+    val_ids = set(participants[split_train_end:split_val_end])
+    test_ids = set(participants[split_val_end:])
+    assert_participant_disjoint(train_ids, val_ids, test_ids)
+
+    train_mask = np.array([r["participant_id"].strip() in train_ids for r in records])
+    val_mask = np.array([r["participant_id"].strip() in val_ids for r in records])
+    x_train, y_train = x[train_mask], y[train_mask]
+    x_val, y_val = x[val_mask], y[val_mask]
 
     clf = MLPClassifier(hidden_layer_sizes=(64, 32), max_iter=400, random_state=42)
     clf.fit(x_train, y_train)

@@ -518,3 +518,36 @@ test("handleRevocation for another user does not poison the active user's sessio
   assert.equal(restored.session.userId, BOB_SESSION.userId);
   assert.equal(restored.canSendWithLocalKeys, true);
 });
+
+test("getPrivacyPref defaults hideLockContent to true when unset and antiScreenshot to false", async () => {
+  const h = loadNativeHarness();
+  assert.equal(await h.securePrefs.getPrivacyPref("hideLockContent"), true);
+  assert.equal(await h.securePrefs.getPrivacyPref("antiScreenshot"), false);
+
+  await h.securePrefs.setPrivacyPref("hideLockContent", false);
+  assert.equal(await h.securePrefs.getPrivacyPref("hideLockContent"), false);
+
+  await h.securePrefs.setPrivacyPref("hideLockContent", true);
+  assert.equal(await h.securePrefs.getPrivacyPref("hideLockContent"), true);
+
+  await h.securePrefs.setPrivacyPref("antiScreenshot", true);
+  assert.equal(await h.securePrefs.getPrivacyPref("antiScreenshot"), true);
+
+  // Verify web implementation matches default-on lock screen privacy semantics.
+  const prevLocalStorage = globalThis.localStorage;
+  const fakeLs = createFakeLocalStorage();
+  globalThis.localStorage = fakeLs.api;
+  try {
+    const accountScope = transpileAndLoad("src/storage/accountScope.ts");
+    const securePrefsWeb = transpileAndLoad("src/storage/securePrefs.web.ts", {
+      "./accountScope": accountScope,
+    });
+    assert.equal(await securePrefsWeb.getPrivacyPref("hideLockContent"), true);
+    assert.equal(await securePrefsWeb.getPrivacyPref("antiScreenshot"), false);
+
+    await securePrefsWeb.setPrivacyPref("hideLockContent", false);
+    assert.equal(await securePrefsWeb.getPrivacyPref("hideLockContent"), false);
+  } finally {
+    globalThis.localStorage = prevLocalStorage;
+  }
+});

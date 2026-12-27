@@ -6,6 +6,7 @@ import {
   EphemeralExpressionSession,
   EXPRESSION_UI_LABEL,
   mapBlendshapesToExpression,
+  MIN_LANDMARK_CONFIDENCE,
   type AvatarCharacterId,
   type AvatarCustomization,
   type AvatarRigState,
@@ -34,6 +35,33 @@ const SITUATIONS: Array<{ key: SituationContext; label: string }> = [
   { key: "late_night", label: "Late Night" },
   { key: "playful", label: "Playful" },
 ];
+
+const NEUTRAL_BASELINE: PersonalBaseline = {
+  smileOffset: 0,
+  browOffset: 0,
+  blinkOffset: 0,
+};
+
+function extractLandmarkConfidence(result: {
+  faceLandmarks?: Array<Array<{ visibility?: number; presence?: number }>>;
+}): number {
+  const landmarks = result.faceLandmarks?.[0];
+  if (landmarks && landmarks.length > 0) {
+    const presenceScores = landmarks
+      .map((lm) => lm.presence)
+      .filter((s): s is number => typeof s === "number" && Number.isFinite(s) && s > 0);
+    if (presenceScores.length > 0) {
+      return presenceScores.reduce((sum, s) => sum + s, 0) / presenceScores.length;
+    }
+    const visibilityScores = landmarks
+      .map((lm) => lm.visibility)
+      .filter((s): s is number => typeof s === "number" && Number.isFinite(s) && s > 0);
+    if (visibilityScores.length > 0) {
+      return visibilityScores.reduce((sum, s) => sum + s, 0) / visibilityScores.length;
+    }
+  }
+  return 0;
+}
 
 const NEUTRAL_RIG: AvatarRigState = {
   smile: 0,
@@ -123,6 +151,8 @@ export function LiveExpressionMirror({
         videoRef.current.srcObject = null;
       }
       latestRawRef.current = {};
+      baselineRef.current = NEUTRAL_BASELINE;
+      setBaseline(NEUTRAL_BASELINE);
       setRig(NEUTRAL_RIG);
       setActivePreset("neutral");
     }
@@ -161,18 +191,6 @@ export function LiveExpressionMirror({
         }
 
         setStatus("Requesting opt-in camera permission (local RAM only)...");
-        const gate = session.startCapture({
-          benchmarkedFps: 30,
-          thermalThrottled: false,
-          cameraOptIn: true,
-          permissionGranted: true,
-        });
-        if (!gate.started) {
-          clearBuffersAndTracks();
-          setStatus("Manual preset mode • Device tier below camera threshold");
-          return;
-        }
-
         const stream = await navigator.mediaDevices.getUserMedia({
           video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } },
           audio: false,
@@ -186,6 +204,18 @@ export function LiveExpressionMirror({
         // getUserMedia, immediately stop tracks and keep the session inactive.
         if (cancelled || !session.completeCaptureInit(initToken, stopTracks)) {
           stopTracks();
+          return;
+        }
+
+        const gate = session.startCapture({
+          benchmarkedFps: 30,
+          thermalThrottled: false,
+          cameraOptIn: true,
+          permissionGranted: true,
+        });
+        if (!gate.started) {
+          clearBuffersAndTracks();
+          setStatus("Manual preset mode • Device tier below camera threshold");
           return;
         }
 
@@ -215,9 +245,9 @@ export function LiveExpressionMirror({
             baseOptions: { modelAssetPath: MODEL_URL, delegate: "CPU" },
             runningMode: "VIDEO",
             numFaces: 1,
-            minFaceDetectionConfidence: 0.3,
-            minFacePresenceConfidence: 0.3,
-            minTrackingConfidence: 0.3,
+            minFaceDetectionConfidence: MIN_LANDMARK_CONFIDENCE,
+            minFacePresenceConfidence: MIN_LANDMARK_CONFIDENCE,
+            minTrackingConfidence: MIN_LANDMARK_CONFIDENCE,
             outputFaceBlendshapes: true,
           });
         }
@@ -256,7 +286,7 @@ export function LiveExpressionMirror({
                 latestRawRef.current = raw;
                 const evalRes = session.processExpressionFrame({
                   timestampMs: now,
-                  confidence: 0.9,
+                  confidence: extractLandmarkConfidence(result),
                   blendshapes: raw,
                 });
                 if (evalRes.active) {

@@ -228,6 +228,9 @@ export async function updateStoredSession(patch: Partial<StoredSession>): Promis
 export async function getPrivacyPref(key: "hideLockContent" | "antiScreenshot"): Promise<boolean> {
   const storeKey = key === "hideLockContent" ? HIDE_LOCK_KEY : ANTI_SCREENSHOT_KEY;
   const val = await SecureStore.getItemAsync(storeKey);
+  if (key === "hideLockContent") {
+    return val !== "false";
+  }
   return val === "true";
 }
 

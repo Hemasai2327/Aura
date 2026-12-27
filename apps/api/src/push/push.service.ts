@@ -113,9 +113,9 @@ export class PushService {
     return { deviceId: principal.deviceId, status: "removed" };
   }
 
-  async clearTokenForDevice(deviceId: string): Promise<void> {
+  async clearTokenForDevice(deviceId: string, failedToken: string): Promise<void> {
     await this.prisma.device.updateMany({
-      where: { id: deviceId },
+      where: { id: deviceId, pushToken: failedToken },
       data: { pushToken: null },
     });
   }
@@ -203,7 +203,7 @@ export class PushService {
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : String(err);
       if (isPermanentPushTokenError(err)) {
-        await this.clearTokenForDevice(device.id);
+        await this.clearTokenForDevice(device.id, device.pushToken);
         return {
           deviceId,
           eventId,
