@@ -1,0 +1,135 @@
+name: aura-staging
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER is required}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB is required}
+    volumes:
+      - aura_staging_pgdata:/var/lib/postgresql/data
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    security_opt:
+      - no-new-privileges:true
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --requirepass
+      - ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
+    volumes:
+      - aura_staging_redisdata:/data
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+    security_opt:
+      - no-new-privileges:true
+
+  migrate:
+    image: ${AURA_API_IMAGE:?AURA_API_IMAGE (immutable SHA tag) is required}
+    restart: "no"
+    command:
+      - node_modules/.bin/prisma
+      - migrate
+      - deploy
+      - --schema
+      - apps/api/prisma/schema.prisma
+    environment:
+      NODE_ENV: staging
+      AURA_ENV: staging
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - internal
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  api:
+    image: ${AURA_API_IMAGE:?AURA_API_IMAGE (immutable SHA tag) is required}
+    restart: unless-stopped
+    ports:
+      - "${AURA_BIND_HOST:-127.0.0.1}:${AURA_BIND_PORT:-4000}:4000"
+    environment:
+      NODE_ENV: staging
+      AURA_ENV: staging
+      PORT: "4000"
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
+      REDIS_URL: ${REDIS_URL:?REDIS_URL is required}
+      AURA_API_URL: ${AURA_API_URL:?AURA_API_URL is required}
+      AURA_SOCKET_URL: ${AURA_SOCKET_URL:?AURA_SOCKET_URL is required}
+      CORS_ORIGIN: ${CORS_ORIGIN:?CORS_ORIGIN is required}
+      INVITE_BASE_URL: ${INVITE_BASE_URL:?INVITE_BASE_URL is required}
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?JWT_ACCESS_SECRET is required}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?JWT_REFRESH_SECRET is required}
+      AURA_AUTH_MODE: jwt-verified
+      AURA_IDENTITY_VERIFIER: oidc-jwks
+      AURA_ALLOW_DEV_AUTH: "false"
+      AURA_DEMO_MODE: "false"
+      AURA_OIDC_ISSUER: ${AURA_OIDC_ISSUER:?AURA_OIDC_ISSUER is required}
+      AURA_OIDC_AUDIENCE: ${AURA_OIDC_AUDIENCE:-aura-api}
+      AURA_CRYPTO_MODE: ${AURA_CRYPTO_MODE:-alpha-envelope-v1}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    networks:
+      - internal
+      - edge
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:4000/v1/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1));"
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+networks:
+  # Database and Redis stay strictly isolated on the internal network.
+  internal:
+    internal: true
+  edge:
+
+volumes:
+  aura_staging_pgdata:
+  aura_staging_redisdata:
