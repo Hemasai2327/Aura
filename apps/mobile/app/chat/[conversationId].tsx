@@ -3,6 +3,7 @@ import { Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View 
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { CLARIFY_TEMPLATES, type IntentLabel } from "@aura/contracts";
 import {
+  CLARIFY_COOLDOWN_MS,
   buildMessageDraft,
   canRequestClarification,
   declineClarificationSilently,
@@ -31,6 +32,19 @@ interface ConversationMessage {
   deleted?: boolean;
   isClarificationRequest?: boolean;
   receiptStatus?: "sent" | "delivered" | "read" | "suppressed";
+  createdAt?: number;
+}
+
+function createMessageId(): string {
+  const randomUuid = globalThis.crypto?.randomUUID;
+  if (typeof randomUuid === "function") {
+    return randomUuid.call(globalThis.crypto);
+  }
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (char) => {
+    const rand = Math.floor(Math.random() * 16);
+    const value = char === "x" ? rand : (rand & 0x3) | 0x8;
+    return value.toString(16);
+  });
 }
 
 const OPTIONAL_INTENTS: Array<{ label: IntentLabel; display: string }> = [
@@ -60,6 +74,21 @@ export default function ConversationScreen() {
     dismissedIds: {},
   });
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [, setCooldownTick] = useState(0);
+
+  const lastClarifyAt = conversationId
+    ? cooldownState.lastRequestedAtByConversation[conversationId]
+    : undefined;
+
+  useEffect(() => {
+    if (lastClarifyAt === undefined) return;
+    const remainingMs = CLARIFY_COOLDOWN_MS - (Date.now() - lastClarifyAt);
+    if (remainingMs <= 0) return;
+    const timer = setTimeout(() => {
+      setCooldownTick((tick) => tick + 1);
+    }, remainingMs);
+    return () => clearTimeout(timer);
+  }, [lastClarifyAt]);
 
   useEffect(() => {
     if (!conversationId) return;
@@ -80,7 +109,9 @@ export default function ConversationScreen() {
               sender: m.sender,
               text: m.text,
               intent: m.intent,
+              deleted: m.text === "Message deleted",
               receiptStatus: m.sender === "me" ? "sent" : undefined,
+              createdAt: m.createdAt,
             }))
           );
         } else {
@@ -102,11 +133,22 @@ export default function ConversationScreen() {
     if (!trimmed || !conversationId) return;
 
     if (editingMessageId) {
+      const target = messages.find((m) => m.id === editingMessageId);
       setMessages((prev) =>
         prev.map((m) =>
           m.id === editingMessageId ? { ...m, text: trimmed, edited: true, intent: selectedIntent } : m
         )
       );
+      if (session) {
+        void saveLocalMessage({
+          id: editingMessageId,
+          conversationId,
+          sender: target?.sender ?? "me",
+          text: trimmed,
+          intent: selectedIntent,
+          createdAt: target?.createdAt ?? Date.now(),
+        }).catch(() => {});
+      }
       setEditingMessageId(undefined);
       setDraft("");
       setSelectedIntent(undefined);
@@ -114,7 +156,8 @@ export default function ConversationScreen() {
       return;
     }
 
-    const messageId = `msg-${Date.now()}`;
+    const messageId = createMessageId();
+    const createdAt = Date.now();
     const payload = buildMessageDraft({
       messageId,
       text: trimmed,
@@ -130,6 +173,7 @@ export default function ConversationScreen() {
       intent: payload.intent?.label,
       replyToMessageId: payload.replyToMessageId,
       receiptStatus: "sent",
+      createdAt,
     };
 
     setMessages((prev) => [...prev, newMsg]);
@@ -145,7 +189,7 @@ export default function ConversationScreen() {
         sender: "me",
         text: newMsg.text,
         intent: newMsg.intent,
-        createdAt: Date.now(),
+        createdAt,
       }).catch(() => {});
 
       const tokens = await getSessionTokens().catch(() => null);
@@ -161,20 +205,31 @@ export default function ConversationScreen() {
         }
       }
     }
-  }, [conversationId, draft, editingMessageId, replyToMessageId, selectedIntent, session]);
+  }, [conversationId, draft, editingMessageId, messages, replyToMessageId, selectedIntent, session]);
 
   const handleDelete = useCallback((messageId: string) => {
+    const target = messages.find((m) => m.id === messageId);
     setMessages((prev) =>
       prev.map((m) =>
         m.id === messageId ? { ...m, text: "Message deleted", deleted: true, intent: undefined } : m
       )
     );
+    if (session && conversationId) {
+      void saveLocalMessage({
+        id: messageId,
+        conversationId,
+        sender: target?.sender ?? "me",
+        text: "Message deleted",
+        intent: undefined,
+        createdAt: target?.createdAt ?? Date.now(),
+      }).catch(() => {});
+    }
     if (editingMessageId === messageId) {
       setEditingMessageId(undefined);
       setDraft("");
     }
     setStatusMessage("Message deleted.");
-  }, [editingMessageId]);
+  }, [conversationId, editingMessageId, messages, session]);
 
   const handleRequestClarification = useCallback(() => {
     if (!conversationId) return;
@@ -187,13 +242,14 @@ export default function ConversationScreen() {
     const nextCooldown = recordClarificationRequest(cooldownState, conversationId, now);
     setCooldownState(nextCooldown);
 
-    const messageId = `clarify-${now}`;
+    const messageId = createMessageId();
     const clarifyMsg: ConversationMessage = {
       id: messageId,
       sender: "me",
       text: CLARIFY_TEMPLATES[0],
       isClarificationRequest: true,
       receiptStatus: "sent",
+      createdAt: now,
     };
     setMessages((prev) => [...prev, clarifyMsg]);
     setStatusMessage("Clarification check added.");
