@@ -614,45 +614,54 @@ export class MessagesService {
       };
     }
 
-    const saved = await this.prisma.$transaction(async (tx) => {
-      const now = new Date();
-      const whereKey = {
-        messageId_userId: {
+    // Use single-row atomic statements outside a transaction so concurrent P2002
+    // on initial create never leaves a PostgreSQL transaction aborted (25P02).
+    const now = new Date();
+    const whereKey = {
+      messageId_userId: {
+        messageId,
+        userId: principal.userId,
+      },
+    };
+
+    const promoteToStatus = async (existingRow: {
+      id: string;
+      messageId: string;
+      userId: string;
+      status: string;
+      updatedAt: Date;
+    }) => {
+      if (existingRow.status === "read" && status === "delivered") {
+        return existingRow;
+      }
+      const updateResult = await this.prisma.messageReceipt.updateMany({
+        where: {
           messageId,
           userId: principal.userId,
+          status: { not: "read" },
         },
-      };
-
-      const currentReceipt = await tx.messageReceipt.findUnique({
-        where: whereKey,
+        data: {
+          status,
+          updatedAt: now,
+        },
       });
-
-      if (currentReceipt) {
-        // Enforce monotonic delivered -> read transition (never downgrade read to delivered)
-        if (currentReceipt.status === "read" && status === "delivered") {
-          return currentReceipt;
-        }
-
-        const updateResult = await tx.messageReceipt.updateMany({
-          where: {
-            messageId,
-            userId: principal.userId,
-            status: { not: "read" },
-          },
-          data: {
-            status,
-            updatedAt: now,
-          },
-        });
-        if (updateResult.count === 0) {
-          const latest = await tx.messageReceipt.findUnique({ where: whereKey });
-          return latest ?? { ...currentReceipt, status: "read" };
-        }
-        return { ...currentReceipt, status, updatedAt: now };
+      if (updateResult.count === 0) {
+        const latest = await this.prisma.messageReceipt.findUnique({ where: whereKey });
+        return latest ?? { ...existingRow, status: "read" };
       }
+      return { ...existingRow, status, updatedAt: now };
+    };
 
+    const currentReceipt = await this.prisma.messageReceipt.findUnique({
+      where: whereKey,
+    });
+
+    let saved;
+    if (currentReceipt) {
+      saved = await promoteToStatus(currentReceipt);
+    } else {
       try {
-        return await tx.messageReceipt.create({
+        saved = await this.prisma.messageReceipt.create({
           data: {
             messageId,
             userId: principal.userId,
@@ -664,31 +673,13 @@ export class MessagesService {
         if (!isUniqueConstraintError(err)) {
           throw err;
         }
-        const winner = await tx.messageReceipt.findUnique({ where: whereKey });
+        const winner = await this.prisma.messageReceipt.findUnique({ where: whereKey });
         if (!winner) {
           throw err;
         }
-        if (winner.status === "read" || status === "delivered") {
-          return winner;
-        }
-        const updateResult = await tx.messageReceipt.updateMany({
-          where: {
-            messageId,
-            userId: principal.userId,
-            status: { not: "read" },
-          },
-          data: {
-            status,
-            updatedAt: now,
-          },
-        });
-        if (updateResult.count === 0) {
-          const latest = await tx.messageReceipt.findUnique({ where: whereKey });
-          return latest ?? { ...winner, status: "read" };
-        }
-        return { ...winner, status, updatedAt: now };
+        saved = await promoteToStatus(winner);
       }
-    });
+    }
 
     return {
       messageId,
