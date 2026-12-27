@@ -51,8 +51,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @aura/api prisma:generate
       - run: pnpm run lint
-      - run: pnpm run typecheck
       - run: pnpm run build
+      - run: pnpm run typecheck
       - run: pnpm test
       - run: pnpm run test:mobile
       - run: pnpm run security:check
@@ -66,10 +66,16 @@ jobs:
           node apps/api/dist/main.js &
           API_PID=$!
           trap "kill $API_PID 2>/dev/null || true" EXIT
+          READY=0
           for i in $(seq 1 30); do
             if curl -sf http://127.0.0.1:4000/v1/health >/dev/null; then
+              READY=1
               break
             fi
             sleep 1
           done
+          if [ "$READY" -ne 1 ]; then
+            echo "API failed to become healthy on http://127.0.0.1:4000/v1/health" >&2
+            exit 1
+          fi
           pnpm run test:e2e
