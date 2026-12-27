@@ -12,6 +12,7 @@ import {
 } from "@aura/contracts";
 import { DeviceService } from "../dist/auth/device.service.js";
 import {
+  DEFAULT_RATE_LIMIT_POLICIES,
   InMemoryRateLimitStore,
   RateLimitService,
 } from "../dist/auth/rate-limit.service.js";
@@ -281,14 +282,14 @@ test("only_me mood is accessible to owner and never accessible to peers", async 
   assert.equal(own.userId, UUID.alice);
   assert.equal(own.visibility, "only_me");
 
-  // Connected contact (Bob) and stranger are both denied
+  // Connected contact (Bob) and stranger are both denied with uniform 404 (no presence oracle)
   await assert.rejects(
     () => h.moodsController.getMood(PRINCIPALS.bob, UUID.alice),
-    ForbiddenException
+    (err) => err instanceof NotFoundException && err.message === "Mood not available."
   );
   await assert.rejects(
     () => h.moodsController.getMood(PRINCIPALS.stranger, UUID.alice),
-    ForbiddenException
+    (err) => err instanceof NotFoundException && err.message === "Mood not available."
   );
 
   // Contracts reject non-empty allowedRecipientIds when visibility is only_me
@@ -340,10 +341,10 @@ test("expiry > 8h is rejected and expired mood is denied and purged on read", as
     updatedAt: new Date(Date.now() - 20_000),
   });
 
-  // Reading expired mood denies access and purges row
+  // Reading expired mood denies access with uniform 404 and purges row
   await assert.rejects(
     () => h.moodsController.getMood(PRINCIPALS.bob, UUID.alice),
-    NotFoundException
+    (err) => err instanceof NotFoundException && err.message === "Mood not available."
   );
   assert.equal(h.moods.length, 0);
 });
@@ -365,7 +366,7 @@ test("removed recipient from selected_contacts cannot access future mood and ato
   assert.equal((await h.moodsController.getMood(PRINCIPALS.carol, UUID.alice)).visibilityKeyId, "vis-1");
   await assert.rejects(
     () => h.moodsController.getMood(PRINCIPALS.stranger, UUID.alice),
-    ForbiddenException
+    (err) => err instanceof NotFoundException && err.message === "Mood not available."
   );
 
   // Update removing Carol — only Bob remains, and previous row is replaced atomically
@@ -381,7 +382,7 @@ test("removed recipient from selected_contacts cannot access future mood and ato
   assert.equal((await h.moodsController.getMood(PRINCIPALS.bob, UUID.alice)).visibilityKeyId, "vis-2");
   await assert.rejects(
     () => h.moodsController.getMood(PRINCIPALS.carol, UUID.alice),
-    ForbiddenException
+    (err) => err instanceof NotFoundException && err.message === "Mood not available."
   );
 });
 
@@ -397,14 +398,14 @@ test("accepted_contacts allows shared conversation peer only and blocks deny moo
   assert.equal((await h.moodsController.getMood(PRINCIPALS.bob, UUID.alice)).visibilityKeyId, "vis-shared");
   await assert.rejects(
     () => h.moodsController.getMood(PRINCIPALS.stranger, UUID.alice),
-    ForbiddenException
+    (err) => err instanceof NotFoundException && err.message === "Mood not available."
   );
 
   // Once Alice blocks Bob, Bob is denied mood access
   await h.privacyController.blockUser(PRINCIPALS.alice, UUID.bob);
   await assert.rejects(
     () => h.moodsController.getMood(PRINCIPALS.bob, UUID.alice),
-    ForbiddenException
+    (err) => err instanceof NotFoundException && err.message === "Mood not available."
   );
   assert.deepEqual(h.events, [["evict", UUID.alice, UUID.bob]]);
 
@@ -415,7 +416,7 @@ test("accepted_contacts allows shared conversation peer only and blocks deny moo
   );
   await assert.rejects(
     () => h.moodsController.getMood(PRINCIPALS.alice, UUID.bob),
-    ForbiddenException
+    (err) => err instanceof NotFoundException && err.message === "Mood not available."
   );
 });
 
@@ -508,6 +509,32 @@ test("ReportService rejects self-report, missing user, and false/mismatched fran
   assert.equal(h.reports.length, 1);
   assert.equal(h.reports[0].conversationId, UUID.convAliceBob);
   assert.equal(h.reports[0].verificationStatus, "unverified_user_report");
+});
+
+test("GET /v1/moods/:ownerUserId enforces moods.read rate limit policy", async () => {
+  assert.ok(DEFAULT_RATE_LIMIT_POLICIES["moods.read"]);
+
+  const store = new InMemoryRateLimitStore();
+  const calls = [];
+  const trackingStore = {
+    increment: async (key, windowMs) => {
+      calls.push(key);
+      return store.increment(key, windowMs);
+    },
+  };
+  const h = createHarness();
+  const rateLimit = new RateLimitService(trackingStore);
+  const moodsController = new MoodsController(
+    h.prisma,
+    new DeviceService(h.prisma),
+    rateLimit
+  );
+
+  await assert.rejects(
+    () => moodsController.getMood(PRINCIPALS.stranger, UUID.alice),
+    (err) => err instanceof NotFoundException && err.message === "Mood not available."
+  );
+  assert.ok(calls.some((k) => k.startsWith("aura:rl:moods.read:")));
 });
 
 test("zero raw biometric or plaintext fields accepted on mood endpoint", async () => {

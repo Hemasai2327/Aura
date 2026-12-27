@@ -1,4 +1,4 @@
-import { Injectable } from "@nestjs/common";
+import { Injectable, UnauthorizedException } from "@nestjs/common";
 import { createHash } from "crypto";
 import { PrismaService } from "../prisma.service";
 
@@ -165,6 +165,10 @@ export class SessionRepository {
           },
         },
       });
+
+      if (user && user.deletedAt !== null) {
+        throw new UnauthorizedException("Account has been deleted.");
+      }
 
       if (!user) {
         user = await tx.user.create({

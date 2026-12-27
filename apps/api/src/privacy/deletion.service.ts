@@ -79,7 +79,7 @@ export class DeletionService {
       await tx.prekey.deleteMany({ where: { device: { userId } } });
       await tx.device.updateMany({
         where: { userId, revokedAt: null },
-        data: { revokedAt: now, pushToken: null },
+        data: { revokedAt: now, pushToken: null, identityKey: "" },
       });
       await tx.deviceSession.updateMany({
         where: { userId, revokedAt: null },
@@ -93,11 +93,17 @@ export class DeletionService {
         where: { OR: [{ blockerId: userId }, { blockedId: userId }] },
       });
 
-      // Mark user tombstoned as deleted while preserving documented AbuseReport
-      // records for safety/legal compliance (never exposed to ordinary users).
+      // Mark user tombstoned and scrub identifiers while preserving documented
+      // AbuseReport records for safety/legal compliance (never exposed to ordinary users).
       await tx.user.update({
         where: { id: userId },
-        data: { deletedAt: now },
+        data: {
+          deletedAt: now,
+          handle: `deleted_${userId}`,
+          emailHash: `deleted:${userId}`,
+          identityProvider: null,
+          identitySubject: null,
+        },
       });
 
       return now;
@@ -123,6 +129,7 @@ export class DeletionService {
     const tokenHash = hashVerificationToken(rawToken);
     const expiresAt = new Date(Date.now() + DELETION_REQUEST_TTL_MS);
 
+    const normalizedHandle = dto.handle?.trim().replace(/^@/, "").toLowerCase();
     let matchedUserId: string | null = null;
     const candidate = await this.prisma.user.findUnique({
       where: { emailHash: dto.emailHash },
@@ -131,7 +138,7 @@ export class DeletionService {
     if (
       candidate &&
       candidate.deletedAt === null &&
-      (dto.handle === undefined || candidate.handle === dto.handle)
+      (normalizedHandle === undefined || candidate.handle === normalizedHandle)
     ) {
       matchedUserId = candidate.id;
     }

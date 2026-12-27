@@ -614,42 +614,80 @@ export class MessagesService {
       };
     }
 
-    const currentReceipt = await this.prisma.messageReceipt.findUnique({
-      where: {
+    const saved = await this.prisma.$transaction(async (tx) => {
+      const now = new Date();
+      const whereKey = {
         messageId_userId: {
           messageId,
           userId: principal.userId,
         },
-      },
-    });
-
-    // Enforce monotonic delivered -> read transition (never downgrade read to delivered)
-    if (currentReceipt && currentReceipt.status === "read" && status === "delivered") {
-      return {
-        messageId,
-        status: "read",
-        shared: true,
-        updatedAt: currentReceipt.updatedAt.toISOString(),
       };
-    }
 
-    const saved = await this.prisma.messageReceipt.upsert({
-      where: {
-        messageId_userId: {
-          messageId,
-          userId: principal.userId,
-        },
-      },
-      create: {
-        messageId,
-        userId: principal.userId,
-        status,
-        updatedAt: new Date(),
-      },
-      update: {
-        status,
-        updatedAt: new Date(),
-      },
+      const currentReceipt = await tx.messageReceipt.findUnique({
+        where: whereKey,
+      });
+
+      if (currentReceipt) {
+        // Enforce monotonic delivered -> read transition (never downgrade read to delivered)
+        if (currentReceipt.status === "read" && status === "delivered") {
+          return currentReceipt;
+        }
+
+        const updateResult = await tx.messageReceipt.updateMany({
+          where: {
+            messageId,
+            userId: principal.userId,
+            status: { not: "read" },
+          },
+          data: {
+            status,
+            updatedAt: now,
+          },
+        });
+        if (updateResult.count === 0) {
+          const latest = await tx.messageReceipt.findUnique({ where: whereKey });
+          return latest ?? { ...currentReceipt, status: "read" };
+        }
+        return { ...currentReceipt, status, updatedAt: now };
+      }
+
+      try {
+        return await tx.messageReceipt.create({
+          data: {
+            messageId,
+            userId: principal.userId,
+            status,
+            updatedAt: now,
+          },
+        });
+      } catch (err) {
+        if (!isUniqueConstraintError(err)) {
+          throw err;
+        }
+        const winner = await tx.messageReceipt.findUnique({ where: whereKey });
+        if (!winner) {
+          throw err;
+        }
+        if (winner.status === "read" || status === "delivered") {
+          return winner;
+        }
+        const updateResult = await tx.messageReceipt.updateMany({
+          where: {
+            messageId,
+            userId: principal.userId,
+            status: { not: "read" },
+          },
+          data: {
+            status,
+            updatedAt: now,
+          },
+        });
+        if (updateResult.count === 0) {
+          const latest = await tx.messageReceipt.findUnique({ where: whereKey });
+          return latest ?? { ...winner, status: "read" };
+        }
+        return { ...winner, status, updatedAt: now };
+      }
     });
 
     return {

@@ -2,7 +2,6 @@ import {
   BadRequestException,
   Body,
   Controller,
-  ForbiddenException,
   Get,
   NotFoundException,
   Param,
@@ -94,6 +93,10 @@ export class MoodsController {
     ownerUserId: string
   ) {
     await this.devices.assertActiveDevice(principal);
+    await this.rateLimit.consume("moods.read", {
+      userId: principal.userId,
+      deviceId: principal.deviceId,
+    });
     const requesterId = principal.userId;
 
     if (requesterId !== ownerUserId) {
@@ -106,7 +109,7 @@ export class MoodsController {
         },
       });
       if (blocked) {
-        throw new ForbiddenException("Mood access denied.");
+        throw new NotFoundException("Mood not available.");
       }
     }
 
@@ -115,7 +118,7 @@ export class MoodsController {
       orderBy: { updatedAt: "desc" },
     });
     if (!mood) {
-      throw new NotFoundException("No active mood.");
+      throw new NotFoundException("Mood not available.");
     }
 
     const now = new Date();
@@ -123,16 +126,16 @@ export class MoodsController {
       await this.prisma.encryptedMoodEnvelope.deleteMany({
         where: { userId: ownerUserId, expiresAt: { lte: now } },
       });
-      throw new NotFoundException("Mood has expired.");
+      throw new NotFoundException("Mood not available.");
     }
 
     if (requesterId !== ownerUserId) {
       if (mood.visibility === "only_me") {
-        throw new ForbiddenException("Mood is private.");
+        throw new NotFoundException("Mood not available.");
       } else if (mood.visibility === "selected_contacts") {
         const allowed = mood.allowedRecipientIds ?? [];
         if (!allowed.includes(requesterId)) {
-          throw new ForbiddenException("Not authorized to view this mood.");
+          throw new NotFoundException("Mood not available.");
         }
       } else if (mood.visibility === "accepted_contacts") {
         const sharedConversation = await this.prisma.conversationMember.findFirst({
@@ -147,10 +150,10 @@ export class MoodsController {
           select: { conversationId: true },
         });
         if (!sharedConversation) {
-          throw new ForbiddenException("Not authorized to view this mood.");
+          throw new NotFoundException("Mood not available.");
         }
       } else {
-        throw new ForbiddenException("Not authorized to view this mood.");
+        throw new NotFoundException("Mood not available.");
       }
     }
 

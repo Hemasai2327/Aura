@@ -5,6 +5,7 @@ import type {
   ConversationSummary,
   CreateSessionDTO,
   DecryptedMessagePayload,
+  DeletionReceipt,
   EncryptedMoodUpdateDTO,
   MessageSyncResponse,
   ReportAbuseDTO,
@@ -285,8 +286,8 @@ export class AuraApiClient {
     return this.request("/reports", { method: "POST", body: JSON.stringify(dto) });
   }
 
-  deleteAccount(): Promise<{ status: string; deletedAt: string }> {
-    return this.request("/account", { method: "DELETE" });
+  deleteAccount(): Promise<DeletionReceipt> {
+    return this.request<DeletionReceipt>("/account", { method: "DELETE" });
   }
 }
 

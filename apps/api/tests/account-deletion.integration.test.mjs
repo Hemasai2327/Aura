@@ -11,6 +11,7 @@ import {
   InMemoryRateLimitStore,
   RateLimitService,
 } from "../dist/auth/rate-limit.service.js";
+import { SessionRepository } from "../dist/auth/session.repository.js";
 import { DeletionService } from "../dist/privacy/deletion.service.js";
 import { PrivacyController } from "../dist/privacy/privacy.controller.js";
 import { ReportService } from "../dist/privacy/report.service.js";
@@ -34,18 +35,32 @@ function createDeletionHarness() {
   const users = new Map([
     [
       UUID.alice,
-      { id: UUID.alice, handle: "alice", emailHash: ALICE_EMAIL_HASH, deletedAt: null },
+      {
+        id: UUID.alice,
+        handle: "alice",
+        emailHash: ALICE_EMAIL_HASH,
+        identityProvider: "apple",
+        identitySubject: "sub-alice-123",
+        deletedAt: null,
+      },
     ],
     [
       UUID.bob,
-      { id: UUID.bob, handle: "bob", emailHash: "bbbbccccddddeeeeffff000011112222", deletedAt: null },
+      {
+        id: UUID.bob,
+        handle: "bob",
+        emailHash: "bbbbccccddddeeeeffff000011112222",
+        identityProvider: "google",
+        identitySubject: "sub-bob-456",
+        deletedAt: null,
+      },
     ],
   ]);
 
   const devices = new Map([
-    [UUID.devAlice1, { id: UUID.devAlice1, userId: UUID.alice, revokedAt: null, pushToken: "tok-1" }],
-    [UUID.devAlice2, { id: UUID.devAlice2, userId: UUID.alice, revokedAt: null, pushToken: "tok-2" }],
-    [UUID.devBob1, { id: UUID.devBob1, userId: UUID.bob, revokedAt: null, pushToken: "tok-b" }],
+    [UUID.devAlice1, { id: UUID.devAlice1, userId: UUID.alice, revokedAt: null, pushToken: "tok-1", identityKey: "ik-alice-1" }],
+    [UUID.devAlice2, { id: UUID.devAlice2, userId: UUID.alice, revokedAt: null, pushToken: "tok-2", identityKey: "ik-alice-2" }],
+    [UUID.devBob1, { id: UUID.devBob1, userId: UUID.bob, revokedAt: null, pushToken: "tok-b", identityKey: "ik-bob-1" }],
   ]);
 
   const sessions = new Map([
@@ -99,6 +114,18 @@ function createDeletionHarness() {
           }
           return null;
         }
+        if (where.identityProvider_identitySubject) {
+          const { identityProvider, identitySubject } = where.identityProvider_identitySubject;
+          for (const u of users.values()) {
+            if (
+              u.identityProvider === identityProvider &&
+              u.identitySubject === identitySubject
+            ) {
+              return u;
+            }
+          }
+          return null;
+        }
         return null;
       },
       update: async ({ where, data }) => {
@@ -110,6 +137,12 @@ function createDeletionHarness() {
     },
     device: {
       findUnique: async ({ where }) => devices.get(where.id) ?? null,
+      create: async ({ data }) => {
+        const id = `dev-new-${devices.size + 1}`;
+        const row = { id, revokedAt: null, pushToken: null, ...data };
+        devices.set(id, row);
+        return row;
+      },
       updateMany: async ({ where, data }) => {
         let count = 0;
         for (const d of devices.values()) {
@@ -122,6 +155,12 @@ function createDeletionHarness() {
       },
     },
     deviceSession: {
+      create: async ({ data }) => {
+        const id = `dev-new-${devices.size + 1}`;
+        const row = { id, revokedAt: null, pushToken: null, ...data };
+        devices.set(id, row);
+        return row;
+      },
       updateMany: async ({ where, data }) => {
         let count = 0;
         for (const s of sessions.values()) {
@@ -167,6 +206,10 @@ function createDeletionHarness() {
       },
     },
     consentRecord: {
+      createMany: async ({ data }) => {
+        consents.push(...data);
+        return { count: data.length };
+      },
       deleteMany: async ({ where }) => {
         const before = consents.length;
         consents = consents.filter((c) => c.userId !== where.userId);
@@ -291,17 +334,26 @@ test("DELETE /v1/account revokes devices/sessions, disconnects sockets, deletes 
   assert.ok(receipt.retainedExceptions.length >= 1);
 
   const state = h.getState();
-  // User marked deleted
-  assert.ok(state.users.get(UUID.alice).deletedAt instanceof Date);
+  // User marked deleted and identifiers scrubbed
+  const deletedAlice = state.users.get(UUID.alice);
+  assert.ok(deletedAlice.deletedAt instanceof Date);
+  assert.equal(deletedAlice.handle, `deleted_${UUID.alice}`);
+  assert.equal(deletedAlice.emailHash, `deleted:${UUID.alice}`);
+  assert.equal(deletedAlice.identityProvider, null);
+  assert.equal(deletedAlice.identitySubject, null);
   // Bob untouched
   assert.equal(state.users.get(UUID.bob).deletedAt, null);
+  assert.equal(state.users.get(UUID.bob).handle, "bob");
 
-  // All of Alice's devices revoked and push tokens cleared
+  // All of Alice's devices revoked, push tokens cleared, identityKey wiped
   assert.ok(state.devices.get(UUID.devAlice1).revokedAt instanceof Date);
   assert.equal(state.devices.get(UUID.devAlice1).pushToken, null);
+  assert.equal(state.devices.get(UUID.devAlice1).identityKey, "");
   assert.ok(state.devices.get(UUID.devAlice2).revokedAt instanceof Date);
   assert.equal(state.devices.get(UUID.devAlice2).pushToken, null);
+  assert.equal(state.devices.get(UUID.devAlice2).identityKey, "");
   assert.equal(state.devices.get(UUID.devBob1).revokedAt, null);
+  assert.equal(state.devices.get(UUID.devBob1).identityKey, "ik-bob-1");
 
   // All of Alice's sessions revoked
   assert.ok(state.sessions.get(UUID.sessAlice1).revokedAt instanceof Date);
@@ -377,9 +429,15 @@ test("POST /v1/account/deletion-requests is public, validates strictly, creates 
     SchemaValidationError
   );
 
-  // Existing account request
+  // DTO parser normalizes "@Alice" -> "alice"
+  assert.deepEqual(
+    parseCreateDeletionRequestDTO({ emailHash: ALICE_EMAIL_HASH, handle: "@Alice" }),
+    { emailHash: ALICE_EMAIL_HASH, handle: "alice" }
+  );
+
+  // Existing account request (normalized handle)
   const resExisting = await h.controller.requestAccountDeletion(
-    { emailHash: ALICE_EMAIL_HASH, handle: "@alice" },
+    { emailHash: ALICE_EMAIL_HASH, handle: "alice" },
     { ip: "127.0.0.1" }
   );
   // Unknown account request
@@ -395,6 +453,8 @@ test("POST /v1/account/deletion-requests is public, validates strictly, creates 
 
   const state = h.getState();
   assert.equal(state.deletionRequests.length, 2);
+  assert.equal(state.deletionRequests[0].userId, UUID.alice);
+  assert.equal(state.deletionRequests[1].userId, null);
   assert.equal(state.deletionRequests[0].status, "pending_verification");
   assert.equal(state.deletionRequests[0].tokenHash.length, 64); // SHA-256 hex
   assert.ok(state.deletionRequests[0].expiresAt.getTime() > Date.now());
@@ -403,4 +463,49 @@ test("POST /v1/account/deletion-requests is public, validates strictly, creates 
   assert.equal(state.devices.get(UUID.devAlice1).revokedAt, null);
   assert.equal(state.sessions.get(UUID.sessAlice1).revokedAt, null);
   assert.equal(state.disconnectedUsers.length, 0);
+});
+
+test("SessionRepository.upsertVerifiedAccountAndDevice rejects tombstoned deleted user", async () => {
+  const h = createDeletionHarness();
+  const alice = h.getState().users.get(UUID.alice);
+  alice.deletedAt = new Date("2026-01-01T00:00:00.000Z");
+
+  const repo = new SessionRepository(h.prisma);
+  const devicesBefore = h.getState().devices.size;
+  const consentsBefore = h.getState().consents.length;
+
+  await assert.rejects(
+    () =>
+      repo.upsertVerifiedAccountAndDevice({
+        provider: "apple",
+        subject: "sub-alice-123",
+        handle: "alice",
+        platform: "ios",
+        identityKey: "ik-new",
+        termsVersion: "2026-01",
+        privacyVersion: "2026-01",
+      }),
+    UnauthorizedException
+  );
+
+  assert.equal(h.getState().devices.size, devicesBefore);
+  assert.equal(h.getState().consents.length, consentsBefore);
+});
+
+test("revoked device DELETE /v1/account is rejected for an active non-deleted user", async () => {
+  const h = createDeletionHarness();
+  h.getState().devices.get(UUID.devAlice1).revokedAt = new Date("2026-01-01T00:00:00.000Z");
+
+  await assert.rejects(
+    () =>
+      h.controller.deleteAccount({
+        userId: UUID.alice,
+        deviceId: UUID.devAlice1,
+        sessionId: UUID.sessAlice1,
+      }),
+    (err) => err?.status === 403
+  );
+
+  assert.equal(h.getState().users.get(UUID.alice).deletedAt, null);
+  assert.equal(h.getState().disconnectedUsers.length, 0);
 });

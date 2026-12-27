@@ -43,6 +43,7 @@ function createReceiptMockPrisma() {
   const receipts = new Map();
 
   const prisma = {
+    $transaction: async (fn) => fn(prisma),
     device: {
       findUnique: async ({ where }) => devices.get(where.id) ?? null,
     },
@@ -91,6 +92,32 @@ function createReceiptMockPrisma() {
         const created = { id: `rcpt-${receipts.size + 1}`, ...create, updatedAt: now };
         receipts.set(key, created);
         return created;
+      },
+      create: async ({ data }) => {
+        const key = `${data.messageId}::${data.userId}`;
+        if (receipts.has(key)) {
+          const err = new Error("Unique constraint failed");
+          err.code = "P2002";
+          throw err;
+        }
+        const created = {
+          id: `rcpt-${receipts.size + 1}`,
+          ...data,
+          updatedAt: data.updatedAt ?? new Date(),
+        };
+        receipts.set(key, created);
+        return created;
+      },
+      updateMany: async ({ where, data }) => {
+        const key = `${where.messageId}::${where.userId}`;
+        const existing = receipts.get(key);
+        if (!existing) return { count: 0 };
+        if (where.status?.not !== undefined && existing.status === where.status.not) {
+          return { count: 0 };
+        }
+        const next = { ...existing, ...data, updatedAt: data.updatedAt ?? new Date() };
+        receipts.set(key, next);
+        return { count: 1 };
       },
     },
   };
@@ -199,6 +226,55 @@ test("recordReceipt denies non-member, blocked peer, and revoked device", async 
       ),
     (err) => err?.status === 403
   );
+});
+
+test("recordReceipt concurrent delivered vs read race never downgrades read to delivered", async () => {
+  const { prisma, receipts, envelopes } = createReceiptMockPrisma();
+  const rateLimit = new RateLimitService(new InMemoryRateLimitStore());
+  const { service } = makeController(prisma, rateLimit);
+  const bob = { userId: "u-bob", deviceId: "dev-b", sessionId: "sess-b" };
+  const messageId = envelopes[0].id;
+  const key = `${messageId}::u-bob`;
+
+  // Seed an initial delivered receipt
+  await service.recordReceipt(bob, messageId, "delivered", true);
+
+  // Intercept the first findUnique (from the concurrent delivered call) so it
+  // observes status === "delivered" and pauses until the read call completes.
+  const originalFindUnique = prisma.messageReceipt.findUnique;
+  let releaseDelivered;
+  const deliveredWait = new Promise((resolve) => {
+    releaseDelivered = resolve;
+  });
+  let findCount = 0;
+  let firstReadDone;
+  const firstReadPromise = new Promise((resolve) => {
+    firstReadDone = resolve;
+  });
+
+  prisma.messageReceipt.findUnique = async (args) => {
+    const result = await originalFindUnique(args);
+    findCount += 1;
+    if (findCount === 1) {
+      firstReadDone();
+      await deliveredWait;
+    }
+    return result;
+  };
+
+  const deliveredPromise = service.recordReceipt(bob, messageId, "delivered", true);
+  await firstReadPromise;
+
+  // Read arrives and commits while delivered is paused after reading "delivered"
+  const readResult = await service.recordReceipt(bob, messageId, "read", true);
+  assert.equal(readResult.status, "read");
+  assert.equal(receipts.get(key).status, "read");
+
+  releaseDelivered();
+  const deliveredResult = await deliveredPromise;
+
+  assert.equal(deliveredResult.status, "read");
+  assert.equal(receipts.get(key).status, "read");
 });
 
 test("RateLimitService enforces generic 30s messages.clarify cooldown without leaking text", async () => {

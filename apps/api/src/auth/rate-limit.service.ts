@@ -47,6 +47,7 @@ export const DEFAULT_RATE_LIMIT_POLICIES: Record<string, RateLimitPolicy> = {
   "account.deletion_request": { limit: 5, windowMs: 300_000, failClosed: true },
   "devices.revoke": { limit: 10, windowMs: 60_000, failClosed: true },
   "moods.update": { limit: 20, windowMs: 60_000, failClosed: false },
+  "moods.read": { limit: 60, windowMs: 60_000, failClosed: false },
 };
 
 export class RateLimitExceededException extends HttpException {
