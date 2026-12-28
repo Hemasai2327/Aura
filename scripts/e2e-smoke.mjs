@@ -1,4 +1,4 @@
-import { PrismaClient } from "../apps/api/node_modules/@prisma/client/index.js";
+import { PrismaClient } from "@prisma/client";
 import { runSmokeWithClient } from "./e2e-smoke-runner.mjs";
 
 async function main() {
