@@ -129,7 +129,8 @@ export class InvitesController {
         const digest = createHash("sha256").update(`${pairA}:${pairB}`).digest();
         const lockKey1 = digest.readInt32BE(0);
         const lockKey2 = digest.readInt32BE(4);
-        await tx.$executeRaw`SELECT pg_advisory_xact_lock(${lockKey1}, ${lockKey2})`;
+        // Wrap pg_advisory_xact_lock in a subquery returning int so Prisma never tries to deserialize Postgres void.
+        await tx.$executeRaw`SELECT 1 FROM (SELECT pg_advisory_xact_lock(${lockKey1}::int, ${lockKey2}::int)) AS _lock`;
       }
 
       // One-active-pair normalization: reuse an existing 1:1 conversation if one exists.
