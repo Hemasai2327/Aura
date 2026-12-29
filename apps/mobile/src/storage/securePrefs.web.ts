@@ -1,8 +1,15 @@
 import { assertWebDemoMode, sanitizeAccountScope } from "./accountScope";
-import type { StoredSession, StoredSessionTokens } from "./securePrefs";
+import type { PrivacyPrefKey, StoredSession, StoredSessionTokens } from "./securePrefs";
 
 const HIDE_LOCK_KEY = "aura.privacy.hide_lock_content";
 const ANTI_SCREENSHOT_KEY = "aura.privacy.anti_screenshot";
+const SHARE_READ_RECEIPTS_KEY = "aura.privacy.share_read_receipts";
+
+const PRIVACY_PREF_KEYS: Record<PrivacyPrefKey, string> = {
+  hideLockContent: HIDE_LOCK_KEY,
+  antiScreenshot: ANTI_SCREENSHOT_KEY,
+  shareReadReceipts: SHARE_READ_RECEIPTS_KEY,
+};
 
 // Demo-mode ONLY ephemeral in-memory storage.
 // Authenticated session tokens, device identity, and private keys are NEVER written
@@ -102,24 +109,21 @@ export async function updateStoredSession(patch: Partial<StoredSession>): Promis
   demoSessions.set(scopedId(current.userId), { ...current, ...patch });
 }
 
-export async function getPrivacyPref(key: "hideLockContent" | "antiScreenshot"): Promise<boolean> {
-  const storeKey = key === "hideLockContent" ? HIDE_LOCK_KEY : ANTI_SCREENSHOT_KEY;
+export async function getPrivacyPref(key: PrivacyPrefKey): Promise<boolean> {
+  const storeKey = PRIVACY_PREF_KEYS[key];
   try {
     const val = globalThis.localStorage?.getItem(storeKey) ?? null;
-    if (key === "hideLockContent") {
+    if (key === "hideLockContent" || key === "shareReadReceipts") {
       return val !== "false";
     }
     return val === "true";
   } catch {
-    return key === "hideLockContent";
+    return key === "hideLockContent" || key === "shareReadReceipts";
   }
 }
 
-export async function setPrivacyPref(
-  key: "hideLockContent" | "antiScreenshot",
-  enabled: boolean
-): Promise<void> {
-  const storeKey = key === "hideLockContent" ? HIDE_LOCK_KEY : ANTI_SCREENSHOT_KEY;
+export async function setPrivacyPref(key: PrivacyPrefKey, enabled: boolean): Promise<void> {
+  const storeKey = PRIVACY_PREF_KEYS[key];
   try {
     globalThis.localStorage?.setItem(storeKey, enabled ? "true" : "false");
   } catch {
@@ -127,4 +131,4 @@ export async function setPrivacyPref(
   }
 }
 
-export type { StoredSession, StoredSessionTokens };
+export type { PrivacyPrefKey, StoredSession, StoredSessionTokens };

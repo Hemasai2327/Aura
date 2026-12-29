@@ -62,6 +62,12 @@ export default function ProfileScreen() {
   const [deleting, setDeleting] = useState(false);
   const [deleteStatus, setDeleteStatus] = useState<string | null>(null);
 
+  // Block / Unblock user state
+  const [blockUserId, setBlockUserId] = useState("");
+  const [blockAction, setBlockAction] = useState<"block" | "unblock" | null>(null);
+  const [blockStatus, setBlockStatus] = useState<string | null>(null);
+  const [blockError, setBlockError] = useState<string | null>(null);
+
   // Report abuse inline form state
   const [reportUserId, setReportUserId] = useState("");
   const [reportReason, setReportReason] = useState<ReportAbuseDTO["reason"]>("harassment");
@@ -104,6 +110,7 @@ export default function ProfileScreen() {
       setCurrentDeviceId(session.deviceId);
       if (session.peerUserId) {
         setReportUserId((prev) => prev || session.peerUserId || "");
+        setBlockUserId((prev) => prev || session.peerUserId || "");
       }
 
       const res = await fetch(
@@ -136,12 +143,14 @@ export default function ProfileScreen() {
   useEffect(() => {
     void (async () => {
       try {
-        const [hideLock, antiShot] = await Promise.all([
+        const [hideLock, antiShot, shareReceipts] = await Promise.all([
           getPrivacyPref("hideLockContent"),
           getPrivacyPref("antiScreenshot"),
+          getPrivacyPref("shareReadReceipts"),
         ]);
         setHideLockContent(hideLock);
         setAntiScreenshot(antiShot);
+        setReadReceiptsEnabled(shareReceipts);
       } catch {
         // Fallback when SecureStore is unavailable in non-native preview
       }
@@ -157,6 +166,11 @@ export default function ProfileScreen() {
   function toggleAntiScreenshot(val: boolean) {
     setAntiScreenshot(val);
     void setPrivacyPref("antiScreenshot", val).catch(() => {});
+  }
+
+  function toggleReadReceipts(val: boolean) {
+    setReadReceiptsEnabled(val);
+    void setPrivacyPref("shareReadReceipts", val).catch(() => {});
   }
 
   async function handleRevokeDevice(deviceId: string) {
@@ -258,6 +272,68 @@ export default function ProfileScreen() {
       );
     } finally {
       setSigningOut(false);
+    }
+  }
+
+  async function handleBlockAction(action: "block" | "unblock") {
+    if (blockAction) return;
+    setBlockError(null);
+    setBlockStatus(null);
+
+    const targetUserId = blockUserId.trim();
+    if (!targetUserId) {
+      setBlockError("Enter a user ID (UUID) to block or unblock.");
+      return;
+    }
+
+    let config;
+    try {
+      config = getClientConfig();
+    } catch (err) {
+      setBlockError(
+        err instanceof Error ? err.message : "Could not load API configuration."
+      );
+      return;
+    }
+
+    if (config.demo) {
+      setBlockStatus(
+        `Demo mode: ${action === "block" ? "block" : "unblock"} request was not sent to a live server.`
+      );
+      return;
+    }
+
+    setBlockAction(action);
+    try {
+      const [session, tokens] = await Promise.all([
+        getStoredSession(),
+        getSessionTokens(),
+      ]);
+      if (!session || !tokens?.accessToken) {
+        setBlockError("You must be signed in online to manage blocked users.");
+        return;
+      }
+
+      const api = new AuraApiClient(
+        session.deviceId,
+        tokens.accessToken,
+        config.apiBaseUrl
+      );
+      if (action === "block") {
+        await api.blockUser(targetUserId);
+        setBlockStatus(`Blocked user ${targetUserId.slice(0, 8)}….`);
+      } else {
+        await api.unblockUser(targetUserId);
+        setBlockStatus(`Unblocked user ${targetUserId.slice(0, 8)}….`);
+      }
+    } catch (err) {
+      setBlockError(
+        err instanceof Error && err.message.trim().length > 0
+          ? err.message
+          : `Failed to ${action} user.`
+      );
+    } finally {
+      setBlockAction(null);
     }
   }
 
@@ -466,7 +542,7 @@ export default function ProfileScreen() {
             <Switch
               accessibilityLabel="Toggle read receipts"
               value={readReceiptsEnabled}
-              onValueChange={setReadReceiptsEnabled}
+              onValueChange={toggleReadReceipts}
             />
           </View>
         </View>
@@ -536,6 +612,70 @@ export default function ProfileScreen() {
               </View>
             );
           })}
+        </View>
+
+        <View style={styles.card}>
+          <Text style={styles.sectionTitle}>Block / Unblock User</Text>
+          <Text style={styles.hint}>
+            Block a user ID to prevent new messages or invites, or unblock a previously
+            blocked user.
+          </Text>
+
+          <Text style={styles.fieldLabel}>User ID (UUID)</Text>
+          <TextInput
+            accessibilityLabel="User ID to block or unblock"
+            value={blockUserId}
+            onChangeText={setBlockUserId}
+            placeholder="00000000-0000-0000-0000-000000000000"
+            placeholderTextColor={colors.textMuted}
+            autoCapitalize="none"
+            autoCorrect={false}
+            style={styles.input}
+          />
+
+          <View style={styles.blockActionsRow}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Block user"
+              disabled={blockAction !== null}
+              onPress={() => {
+                void handleBlockAction("block");
+              }}
+              style={[styles.revokeBtn, styles.blockActionBtn]}
+            >
+              <Text style={styles.revokeBtnText}>
+                {blockAction === "block" ? "Blocking…" : "Block User"}
+              </Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Unblock user"
+              disabled={blockAction !== null}
+              onPress={() => {
+                void handleBlockAction("unblock");
+              }}
+              style={[styles.secondaryBtn, styles.blockActionBtn]}
+            >
+              <Text style={styles.secondaryBtnText}>
+                {blockAction === "unblock" ? "Unblocking…" : "Unblock User"}
+              </Text>
+            </Pressable>
+          </View>
+
+          {blockError ? (
+            <ErrorState
+              title="Block action failed"
+              message={blockError}
+              retryLabel="Dismiss"
+              onRetry={() => setBlockError(null)}
+            />
+          ) : null}
+
+          {blockStatus ? (
+            <Text style={styles.statusText} accessibilityLiveRegion="polite">
+              {blockStatus}
+            </Text>
+          ) : null}
         </View>
 
         <View style={styles.card}>
@@ -847,6 +987,17 @@ const styles = StyleSheet.create({
     color: colors.danger,
     fontSize: typography.caption.fontSize,
     fontWeight: "600",
+  },
+  blockActionsRow: {
+    flexDirection: "row",
+    gap: spacing.sm,
+  },
+  blockActionBtn: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingVertical: spacing.md,
+    borderRadius: radii.lg,
   },
   fieldLabel: {
     color: colors.text,
