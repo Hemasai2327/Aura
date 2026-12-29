@@ -249,8 +249,9 @@ export async function runSmokeWithClient({
       smokeSessionA.accessToken,
       200
     );
-    assert.equal(synced.length, 1);
-    const decrypted = await adapter.decryptMessageEnvelope(synced[0], peerKeys.privateKeyB64);
+    const syncedEvents = Array.isArray(synced) ? synced : synced.events;
+    assert.equal(syncedEvents.length, 1);
+    const decrypted = await adapter.decryptMessageEnvelope(syncedEvents[0], peerKeys.privateKeyB64);
     assert.equal(decrypted.text, "Synthetic smoke check.");
     assert.equal(decrypted.intent?.label, "reassuring");
 
