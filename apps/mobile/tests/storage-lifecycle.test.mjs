@@ -519,10 +519,11 @@ test("handleRevocation for another user does not poison the active user's sessio
   assert.equal(restored.canSendWithLocalKeys, true);
 });
 
-test("getPrivacyPref defaults hideLockContent to true when unset and antiScreenshot to false", async () => {
+test("getPrivacyPref defaults hideLockContent and shareReadReceipts to true when unset and antiScreenshot to false", async () => {
   const h = loadNativeHarness();
   assert.equal(await h.securePrefs.getPrivacyPref("hideLockContent"), true);
   assert.equal(await h.securePrefs.getPrivacyPref("antiScreenshot"), false);
+  assert.equal(await h.securePrefs.getPrivacyPref("shareReadReceipts"), true);
 
   await h.securePrefs.setPrivacyPref("hideLockContent", false);
   assert.equal(await h.securePrefs.getPrivacyPref("hideLockContent"), false);
@@ -533,7 +534,13 @@ test("getPrivacyPref defaults hideLockContent to true when unset and antiScreens
   await h.securePrefs.setPrivacyPref("antiScreenshot", true);
   assert.equal(await h.securePrefs.getPrivacyPref("antiScreenshot"), true);
 
-  // Verify web implementation matches default-on lock screen privacy semantics.
+  await h.securePrefs.setPrivacyPref("shareReadReceipts", false);
+  assert.equal(await h.securePrefs.getPrivacyPref("shareReadReceipts"), false);
+
+  await h.securePrefs.setPrivacyPref("shareReadReceipts", true);
+  assert.equal(await h.securePrefs.getPrivacyPref("shareReadReceipts"), true);
+
+  // Verify web implementation matches default-on lock screen privacy and read receipt semantics.
   const prevLocalStorage = globalThis.localStorage;
   const fakeLs = createFakeLocalStorage();
   globalThis.localStorage = fakeLs.api;
@@ -544,9 +551,13 @@ test("getPrivacyPref defaults hideLockContent to true when unset and antiScreens
     });
     assert.equal(await securePrefsWeb.getPrivacyPref("hideLockContent"), true);
     assert.equal(await securePrefsWeb.getPrivacyPref("antiScreenshot"), false);
+    assert.equal(await securePrefsWeb.getPrivacyPref("shareReadReceipts"), true);
 
     await securePrefsWeb.setPrivacyPref("hideLockContent", false);
     assert.equal(await securePrefsWeb.getPrivacyPref("hideLockContent"), false);
+
+    await securePrefsWeb.setPrivacyPref("shareReadReceipts", false);
+    assert.equal(await securePrefsWeb.getPrivacyPref("shareReadReceipts"), false);
   } finally {
     globalThis.localStorage = prevLocalStorage;
   }

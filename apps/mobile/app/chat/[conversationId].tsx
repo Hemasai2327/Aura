@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { CLARIFY_TEMPLATES, type IntentLabel } from "@aura/contracts";
+import { CLARIFY_TEMPLATES, type IntentLabel, type MessageEventDTO } from "@aura/contracts";
 import { AlphaEnvelopeAdapter } from "@aura/crypto";
 import {
   detectAmbiguityLocally,
@@ -33,8 +33,15 @@ import {
   saveLocalMessage,
   setActiveAccount,
 } from "../../src/storage/localDb";
-import { getSessionTokens, getStoredSession, type StoredSession } from "../../src/storage/securePrefs";
+import {
+  getPrivateKeyB64,
+  getPrivacyPref,
+  getSessionTokens,
+  getStoredSession,
+  type StoredSession,
+} from "../../src/storage/securePrefs";
 import { AuraApiClient } from "../../src/api/client";
+import { AuraRealtimeClient } from "../../src/api/socket";
 import { ErrorState, OfflineBanner } from "../../src/components/ui/StateViews";
 import { getClientConfig } from "../../src/config/env";
 import { colors, radii, spacing, typography } from "../../src/theme/tokens";
@@ -102,6 +109,15 @@ export default function ConversationScreen() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [isOffline, setIsOffline] = useState(isDemo);
   const [, setCooldownTick] = useState(0);
+  const messageIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    const ids = new Set<string>();
+    for (const m of messages) {
+      ids.add(m.id);
+    }
+    messageIdsRef.current = ids;
+  }, [messages]);
 
   const lastClarifyAt = conversationId
     ? cooldownState.lastRequestedAtByConversation[conversationId]
@@ -157,6 +173,162 @@ export default function ConversationScreen() {
   useEffect(() => {
     void loadConversationData();
   }, [loadConversationData]);
+
+  useEffect(() => {
+    if (config.demo || isDemo || !session || !conversationId) {
+      return;
+    }
+
+    let cancelled = false;
+    const realtime = new AuraRealtimeClient();
+
+    void (async () => {
+      const [tokens, privateKeyB64] = await Promise.all([
+        getSessionTokens().catch(() => null),
+        getPrivateKeyB64().catch(() => null),
+      ]);
+      if (cancelled || !tokens?.accessToken || !privateKeyB64) {
+        return;
+      }
+
+      const api = new AuraApiClient(session.deviceId, tokens.accessToken, config.apiBaseUrl);
+
+      const handleMessageEvent = async (event: MessageEventDTO) => {
+        if (cancelled || event.conversationId !== conversationId) return;
+
+        const isSelf = event.senderUserId === session.userId;
+        const sender: "me" | "peer" = isSelf ? "me" : "peer";
+        const createdAt = Date.parse(event.createdAt) || Date.now();
+
+        if (event.eventType === "tombstone") {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === event.messageId || m.id === event.clientMsgId
+                ? { ...m, text: "Message deleted", intent: undefined, deleted: true }
+                : m
+            )
+          );
+          void saveLocalMessage({
+            id: event.messageId,
+            conversationId,
+            sender,
+            text: "Message deleted",
+            intent: undefined,
+            createdAt,
+          }).catch(() => {});
+          return;
+        }
+
+        // Ignore own duplicate create events already present locally.
+        if (
+          event.eventType === "create" &&
+          (messageIdsRef.current.has(event.messageId) ||
+            messageIdsRef.current.has(event.clientMsgId))
+        ) {
+          return;
+        }
+
+        let decrypted;
+        try {
+          decrypted = await envelopeAdapter.decryptMessageEnvelope(
+            {
+              conversationId: event.conversationId,
+              clientMsgId: event.clientMsgId,
+              senderDeviceId: event.senderDeviceId,
+              cipherVersion: event.cipherVersion,
+              ciphertextB64: event.ciphertextB64,
+              nonceB64: event.nonceB64,
+              authTagB64: event.authTagB64,
+              keyId: event.keyId,
+              createdAtClient: event.createdAt,
+            },
+            privateKeyB64
+          );
+        } catch {
+          // Ignore envelopes encrypted for another device key.
+          return;
+        }
+        if (cancelled) return;
+
+        const nextIntent = decrypted.intent?.label;
+        const isEdit = event.eventType === "edit";
+
+        messageIdsRef.current.add(event.messageId);
+        setMessages((prev) => {
+          const exists = prev.some(
+            (m) => m.id === event.messageId || m.id === event.clientMsgId
+          );
+          if (exists) {
+            if (!isEdit) return prev;
+            return prev.map((m) =>
+              m.id === event.messageId || m.id === event.clientMsgId
+                ? {
+                    ...m,
+                    id: event.messageId,
+                    text: decrypted.text,
+                    intent: nextIntent,
+                    edited: true,
+                    deleted: false,
+                  }
+                : m
+            );
+          }
+          return [
+            ...prev,
+            {
+              id: event.messageId,
+              sender,
+              text: decrypted.text,
+              intent: nextIntent,
+              replyToMessageId: decrypted.replyToMessageId,
+              edited: isEdit || undefined,
+              receiptStatus: isSelf ? "sent" : undefined,
+              createdAt,
+            },
+          ];
+        });
+
+        void saveLocalMessage({
+          id: event.messageId,
+          conversationId,
+          sender,
+          text: decrypted.text,
+          intent: nextIntent,
+          createdAt,
+        }).catch(() => {});
+
+        if (!isSelf && event.eventType === "create") {
+          const shareReadReceipts = await getPrivacyPref("shareReadReceipts").catch(() => true);
+          void api.recordReceipt(event.messageId, "delivered", shareReadReceipts).catch(() => {});
+          void api.recordReceipt(event.messageId, "read", shareReadReceipts).catch(() => {});
+        }
+      };
+
+      try {
+        realtime.connect(
+          config.socketUrl,
+          tokens.accessToken,
+          session.userId,
+          conversationId,
+          privateKeyB64,
+          {
+            onMessage: () => {},
+            onMessageEvent: (event) => {
+              void handleMessageEvent(event);
+            },
+          }
+        );
+        setIsOffline(false);
+      } catch {
+        setIsOffline(true);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      realtime.disconnect();
+    };
+  }, [config.apiBaseUrl, config.demo, config.socketUrl, conversationId, isDemo, session]);
 
   const contactKey = conversationId || "default";
 

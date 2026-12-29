@@ -3,7 +3,16 @@ import { sanitizeAccountScope } from "./accountScope";
 
 const HIDE_LOCK_KEY = "aura.privacy.hide_lock_content";
 const ANTI_SCREENSHOT_KEY = "aura.privacy.anti_screenshot";
+const SHARE_READ_RECEIPTS_KEY = "aura.privacy.share_read_receipts";
 const ACTIVE_USER_ID_KEY = "aura.auth.active_user_id";
+
+export type PrivacyPrefKey = "hideLockContent" | "antiScreenshot" | "shareReadReceipts";
+
+const PRIVACY_PREF_KEYS: Record<PrivacyPrefKey, string> = {
+  hideLockContent: HIDE_LOCK_KEY,
+  antiScreenshot: ANTI_SCREENSHOT_KEY,
+  shareReadReceipts: SHARE_READ_RECEIPTS_KEY,
+};
 
 // Legacy single-account keys kept in sync for backward compatibility and cleared on logout/wipe.
 const PRIVATE_KEY_STORE = "aura.crypto.device_private_key";
@@ -225,19 +234,16 @@ export async function updateStoredSession(patch: Partial<StoredSession>): Promis
   ]);
 }
 
-export async function getPrivacyPref(key: "hideLockContent" | "antiScreenshot"): Promise<boolean> {
-  const storeKey = key === "hideLockContent" ? HIDE_LOCK_KEY : ANTI_SCREENSHOT_KEY;
+export async function getPrivacyPref(key: PrivacyPrefKey): Promise<boolean> {
+  const storeKey = PRIVACY_PREF_KEYS[key];
   const val = await SecureStore.getItemAsync(storeKey);
-  if (key === "hideLockContent") {
+  if (key === "hideLockContent" || key === "shareReadReceipts") {
     return val !== "false";
   }
   return val === "true";
 }
 
-export async function setPrivacyPref(
-  key: "hideLockContent" | "antiScreenshot",
-  enabled: boolean
-): Promise<void> {
-  const storeKey = key === "hideLockContent" ? HIDE_LOCK_KEY : ANTI_SCREENSHOT_KEY;
+export async function setPrivacyPref(key: PrivacyPrefKey, enabled: boolean): Promise<void> {
+  const storeKey = PRIVACY_PREF_KEYS[key];
   await SecureStore.setItemAsync(storeKey, enabled ? "true" : "false");
 }
