@@ -6,8 +6,13 @@ import type {
   CreateSessionDTO,
   DecryptedMessagePayload,
   DeletionReceipt,
+  EncryptedEnvelopeDTO,
   EncryptedMoodUpdateDTO,
+  LogoutSessionDTO,
+  MessageReceiptResponse,
   MessageSyncResponse,
+  MoodVisibility,
+  ReceiptStatus,
   ReportAbuseDTO,
   ServerMessageEnvelope,
 } from "@aura/contracts";
@@ -232,14 +237,74 @@ export class AuraApiClient {
     return (await res.json()) as Omit<AuthSessionResponse, "handle" | "identityKey">;
   }
 
-  logout(refreshToken?: string, revokeAllDevices = false): Promise<{ status: "logged_out" }> {
+  logout(body: LogoutSessionDTO = {}): Promise<{ status: "logged_out" }> {
     return this.request("/auth/logout", {
       method: "POST",
-      body: JSON.stringify({
-        ...(refreshToken ? { refreshToken } : {}),
-        ...(revokeAllDevices ? { revokeAllDevices: true } : {}),
-      }),
+      body: JSON.stringify(body),
     });
+  }
+
+  getActiveDevices(userId: string): Promise<{
+    userId: string;
+    devices: Array<{
+      id: string;
+      platform: "ios" | "android" | "web";
+      identityKey: string;
+      createdAt: string;
+    }>;
+  }> {
+    return this.request(`/auth/devices/${encodeURIComponent(userId)}`);
+  }
+
+  revokeDevice(deviceId: string): Promise<{ status: string; deviceId: string }> {
+    return this.request(`/devices/${encodeURIComponent(deviceId)}`, {
+      method: "DELETE",
+    });
+  }
+
+  editMessage(
+    messageId: string,
+    dto: Pick<EncryptedEnvelopeDTO, "ciphertextB64" | "nonceB64" | "authTagB64" | "keyId">
+  ): Promise<ServerMessageEnvelope> {
+    return this.request<ServerMessageEnvelope>(
+      `/messages/${encodeURIComponent(messageId)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(dto),
+      }
+    );
+  }
+
+  deleteMessage(
+    messageId: string,
+    dto?: Partial<
+      Pick<EncryptedEnvelopeDTO, "ciphertextB64" | "nonceB64" | "authTagB64" | "keyId">
+    >
+  ): Promise<{ id: string; status: "tombstoned" }> {
+    return this.request<{ id: string; status: "tombstoned" }>(
+      `/messages/${encodeURIComponent(messageId)}`,
+      {
+        method: "DELETE",
+        ...(dto !== undefined ? { body: JSON.stringify(dto) } : {}),
+      }
+    );
+  }
+
+  recordReceipt(
+    messageId: string,
+    status: ReceiptStatus,
+    shareReadReceipts?: boolean
+  ): Promise<MessageReceiptResponse> {
+    return this.request<MessageReceiptResponse>(
+      `/messages/${encodeURIComponent(messageId)}/receipt`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          status,
+          ...(shareReadReceipts !== undefined ? { shareReadReceipts } : {}),
+        }),
+      }
+    );
   }
 
   listConversations(params?: {
@@ -274,12 +339,38 @@ export class AuraApiClient {
     return this.request(`/invites/${encodeURIComponent(token)}/redeem`, { method: "POST" });
   }
 
-  updateMood(dto: EncryptedMoodUpdateDTO): Promise<{ status: string; expiresAt: string }> {
+  publishMood(
+    dto: EncryptedMoodUpdateDTO
+  ): Promise<{
+    status: string;
+    visibility: MoodVisibility;
+    visibilityKeyId: string;
+    expiresAt: string;
+  }> {
     return this.request("/moods", { method: "POST", body: JSON.stringify(dto) });
+  }
+
+  updateMood(dto: EncryptedMoodUpdateDTO): Promise<{ status: string; expiresAt: string }> {
+    return this.publishMood(dto);
+  }
+
+  getMood(ownerUserId: string): Promise<{
+    userId: string;
+    visibility: MoodVisibility;
+    visibilityKeyId: string;
+    ciphertextB64: string;
+    nonceB64: string;
+    expiresAt: string;
+  }> {
+    return this.request(`/moods/${encodeURIComponent(ownerUserId)}`);
   }
 
   blockUser(blockedId: string): Promise<{ status: string }> {
     return this.request(`/blocks/${encodeURIComponent(blockedId)}`, { method: "POST" });
+  }
+
+  unblockUser(blockedId: string): Promise<{ status: string; blockedId: string }> {
+    return this.request(`/blocks/${encodeURIComponent(blockedId)}`, { method: "DELETE" });
   }
 
   reportAbuse(dto: ReportAbuseDTO): Promise<{ reportId: string; status: string }> {

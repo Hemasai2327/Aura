@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { CLARIFY_TEMPLATES, type IntentLabel } from "@aura/contracts";
+import { AlphaEnvelopeAdapter } from "@aura/crypto";
 import {
   detectAmbiguityLocally,
   type LocalSuppressionState,
@@ -26,15 +27,19 @@ import {
   type DraftIntent,
 } from "../../src/features/chat/intent-state";
 import {
+  incrementLocalSuppression,
   loadConversationMessages,
+  loadSuppressionState,
   saveLocalMessage,
   setActiveAccount,
 } from "../../src/storage/localDb";
 import { getSessionTokens, getStoredSession, type StoredSession } from "../../src/storage/securePrefs";
 import { AuraApiClient } from "../../src/api/client";
+import { ErrorState, OfflineBanner } from "../../src/components/ui/StateViews";
 import { getClientConfig } from "../../src/config/env";
+import { colors, radii, spacing, typography } from "../../src/theme/tokens";
 
-const API_BASE = getClientConfig().apiBaseUrl;
+const envelopeAdapter = new AlphaEnvelopeAdapter();
 
 interface ConversationMessage {
   id: string;
@@ -72,6 +77,8 @@ const OPTIONAL_INTENTS: Array<{ label: IntentLabel; display: string }> = [
 
 export default function ConversationScreen() {
   const router = useRouter();
+  const config = useMemo(() => getClientConfig(), []);
+  const isDemo = config.demo || process.env.EXPO_PUBLIC_DEMO_MODE === "true";
   const params = useLocalSearchParams<{ conversationId?: string }>();
   const conversationId = typeof params.conversationId === "string" ? params.conversationId : "";
 
@@ -92,6 +99,8 @@ export default function ConversationScreen() {
     dismissedIds: {},
   });
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [isOffline, setIsOffline] = useState(isDemo);
   const [, setCooldownTick] = useState(0);
 
   const lastClarifyAt = conversationId
@@ -108,43 +117,46 @@ export default function ConversationScreen() {
     return () => clearTimeout(timer);
   }, [lastClarifyAt]);
 
-  useEffect(() => {
+  const loadConversationData = useCallback(async () => {
     if (!conversationId) return;
-    let active = true;
-    void (async () => {
-      try {
-        const storedSession = await getStoredSession();
-        if (!active) return;
-        setSession(storedSession);
-        setActiveAccount(storedSession?.userId ?? null);
+    setLoadError(null);
+    try {
+      const storedSession = await getStoredSession();
+      setSession(storedSession);
+      setActiveAccount(storedSession?.userId ?? null);
 
-        if (storedSession) {
-          const storedMessages = await loadConversationMessages(conversationId);
-          if (!active) return;
-          setMessages(
-            storedMessages.map((m) => ({
-              id: m.id,
-              sender: m.sender,
-              text: m.text,
-              intent: m.intent,
-              deleted: m.text === "Message deleted",
-              receiptStatus: m.sender === "me" ? "sent" : undefined,
-              createdAt: m.createdAt,
-            }))
-          );
-        } else {
-          setMessages([]);
-        }
-      } catch {
-        if (active) {
-          setMessages([]);
-        }
+      const storedSuppression = await loadSuppressionState().catch(() => ({
+        dismissals: {},
+      }));
+      setSuppressionState(storedSuppression);
+
+      if (storedSession || isDemo) {
+        const storedMessages = await loadConversationMessages(conversationId);
+        setMessages(
+          storedMessages.map((m) => ({
+            id: m.id,
+            sender: m.sender,
+            text: m.text,
+            intent: m.intent,
+            deleted: m.text === "Message deleted",
+            receiptStatus: m.sender === "me" ? "sent" : undefined,
+            createdAt: m.createdAt,
+          }))
+        );
+      } else {
+        setMessages([]);
       }
-    })();
-    return () => {
-      active = false;
-    };
-  }, [conversationId]);
+    } catch (err) {
+      setMessages([]);
+      setLoadError(
+        err instanceof Error ? err.message : "Could not load conversation history."
+      );
+    }
+  }, [conversationId, isDemo]);
+
+  useEffect(() => {
+    void loadConversationData();
+  }, [loadConversationData]);
 
   const contactKey = conversationId || "default";
 
@@ -178,10 +190,13 @@ export default function ConversationScreen() {
     const result = dismissSuggestion(intentState, contactKey, draft, suppressionState);
     setIntentState(result.state);
     setSuppressionState(result.suppressionState);
+    if (session || isDemo) {
+      void incrementLocalSuppression(contactKey, draft).catch(() => {});
+    }
     if (result.suppressed) {
       setStatusMessage("Suggestion muted locally for this phrase.");
     }
-  }, [contactKey, draft, intentState, suppressionState]);
+  }, [contactKey, draft, intentState, isDemo, session, suppressionState]);
 
   const handleSendOrEdit = useCallback(async () => {
     const trimmed = draft.trim();
@@ -198,7 +213,7 @@ export default function ConversationScreen() {
             : m
         )
       );
-      if (session) {
+      if (session || isDemo) {
         void saveLocalMessage({
           id: editingMessageId,
           conversationId,
@@ -208,11 +223,55 @@ export default function ConversationScreen() {
           createdAt: target?.createdAt ?? Date.now(),
         }).catch(() => {});
       }
+
+      let remoteNotice = "Message updated.";
+      if (!isDemo && session) {
+        const tokens = await getSessionTokens().catch(() => null);
+        if (tokens?.accessToken) {
+          try {
+            const client = new AuraApiClient(session.deviceId, tokens.accessToken, config.apiBaseUrl);
+            const peerKey = await client.getPeerIdentityKey(conversationId);
+            if (!peerKey) {
+              throw new Error("Peer key unavailable");
+            }
+            const editPayload = buildMessageDraft({
+              messageId: editingMessageId,
+              text: draftPayload.text,
+              intent: draftPayload.intent,
+              iconKey: draftPayload.intent,
+            });
+            const encrypted = await envelopeAdapter.encryptMessageEnvelope(
+              conversationId,
+              editingMessageId,
+              session.deviceId,
+              peerKey,
+              {
+                ...editPayload,
+                subtype: "edit_revision",
+                editedAt: new Date().toISOString(),
+              }
+            );
+            await client.editMessage(editingMessageId, {
+              ciphertextB64: encrypted.ciphertextB64,
+              nonceB64: encrypted.nonceB64,
+              authTagB64: encrypted.authTagB64,
+              keyId: encrypted.keyId,
+            });
+            setIsOffline(false);
+          } catch {
+            setIsOffline(true);
+            remoteNotice = "Updated locally; remote sync unavailable while offline.";
+          }
+        } else {
+          remoteNotice = "Updated locally; sign in again to sync remotely.";
+        }
+      }
+
       setEditingMessageId(undefined);
       setDraft("");
       setSafetyHoldActive(false);
       setIntentState(clearIntent(intentState));
-      setStatusMessage("Message updated.");
+      setStatusMessage(remoteNotice);
       return;
     }
 
@@ -243,7 +302,7 @@ export default function ConversationScreen() {
     setReplyToMessageId(undefined);
     setStatusMessage(null);
 
-    if (session) {
+    if (session || isDemo) {
       void saveLocalMessage({
         id: newMsg.id,
         conversationId,
@@ -252,30 +311,34 @@ export default function ConversationScreen() {
         intent: newMsg.intent,
         createdAt,
       }).catch(() => {});
+    }
 
+    if (!isDemo && session) {
       const tokens = await getSessionTokens().catch(() => null);
       if (tokens?.accessToken) {
         try {
-          const client = new AuraApiClient(session.deviceId, tokens.accessToken, API_BASE);
+          const client = new AuraApiClient(session.deviceId, tokens.accessToken, config.apiBaseUrl);
           const peerKey = await client.getPeerIdentityKey(conversationId);
           if (peerKey) {
             await client.sendEncryptedMessage(conversationId, messageId, peerKey, payload);
+            setIsOffline(false);
           }
         } catch {
+          setIsOffline(true);
           setStatusMessage("Saved locally; will retry when online.");
         }
       }
     }
-  }, [conversationId, draft, editingMessageId, intentState, messages, replyToMessageId, session]);
+  }, [config.apiBaseUrl, conversationId, draft, editingMessageId, intentState, isDemo, messages, replyToMessageId, session]);
 
-  const handleDelete = useCallback((messageId: string) => {
+  const handleDelete = useCallback(async (messageId: string) => {
     const target = messages.find((m) => m.id === messageId);
     setMessages((prev) =>
       prev.map((m) =>
         m.id === messageId ? { ...m, text: "Message deleted", deleted: true, intent: undefined } : m
       )
     );
-    if (session && conversationId) {
+    if ((session || isDemo) && conversationId) {
       void saveLocalMessage({
         id: messageId,
         conversationId,
@@ -289,8 +352,25 @@ export default function ConversationScreen() {
       setEditingMessageId(undefined);
       setDraft("");
     }
-    setStatusMessage("Message deleted.");
-  }, [conversationId, editingMessageId, messages, session]);
+
+    let remoteNotice = "Message deleted.";
+    if (!isDemo && session) {
+      const tokens = await getSessionTokens().catch(() => null);
+      if (tokens?.accessToken) {
+        try {
+          const client = new AuraApiClient(session.deviceId, tokens.accessToken, config.apiBaseUrl);
+          await client.deleteMessage(messageId);
+          setIsOffline(false);
+        } catch {
+          setIsOffline(true);
+          remoteNotice = "Deleted locally; remote delete unavailable while offline.";
+        }
+      } else {
+        remoteNotice = "Deleted locally; sign in again to sync remotely.";
+      }
+    }
+    setStatusMessage(remoteNotice);
+  }, [config.apiBaseUrl, conversationId, editingMessageId, isDemo, messages, session]);
 
   const handleRequestClarification = useCallback(() => {
     if (!conversationId) return;
@@ -357,6 +437,18 @@ export default function ConversationScreen() {
         </Pressable>
       </View>
 
+      {isOffline ? (
+        <View style={styles.bannerWrap}>
+          <OfflineBanner
+            message={
+              isDemo
+                ? "Offline demo mode. Messages stay on this device."
+                : "Offline. Local changes will need a connection to sync."
+            }
+          />
+        </View>
+      ) : null}
+
       {statusMessage ? (
         <Text accessibilityLiveRegion="polite" style={styles.statusBanner}>
           {statusMessage}
@@ -364,7 +456,13 @@ export default function ConversationScreen() {
       ) : null}
 
       <ScrollView contentContainerStyle={styles.messagesContainer}>
-        {messages.length === 0 ? (
+        {loadError ? (
+          <ErrorState
+            message={loadError}
+            retryLabel="Retry"
+            onRetry={() => void loadConversationData()}
+          />
+        ) : messages.length === 0 ? (
           <View style={styles.emptyState}>
             <Text style={styles.emptyTitle}>No messages yet</Text>
             <Text style={styles.emptyBody}>
@@ -436,7 +534,7 @@ export default function ConversationScreen() {
                         <Pressable
                           accessibilityRole="button"
                           accessibilityLabel="Delete message"
-                          onPress={() => handleDelete(msg.id)}
+                          onPress={() => void handleDelete(msg.id)}
                         >
                           <Text style={[styles.actionText, styles.deleteActionText]}>Delete</Text>
                         </Pressable>
@@ -554,7 +652,7 @@ export default function ConversationScreen() {
           <TextInput
             accessibilityLabel="Message input"
             placeholder="Write a message..."
-            placeholderTextColor="#7A8291"
+            placeholderTextColor={colors.textMuted}
             value={draft}
             onChangeText={handleDraftChange}
             style={styles.input}
@@ -574,118 +672,157 @@ export default function ConversationScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: "#0F1218" },
+  container: { flex: 1, backgroundColor: colors.background },
   header: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    paddingHorizontal: 14,
-    paddingVertical: 12,
+    paddingHorizontal: spacing.md + 2,
+    paddingVertical: spacing.md,
     borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: "#242B38",
+    borderBottomColor: colors.border,
   },
   headerButton: {
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 8,
-    backgroundColor: "#1B2230",
+    paddingHorizontal: spacing.sm + 2,
+    paddingVertical: spacing.xs + 2,
+    borderRadius: radii.md - 2,
+    backgroundColor: colors.surfaceElevated,
+    borderWidth: 1,
+    borderColor: colors.border,
   },
   disabledButton: { opacity: 0.45 },
-  headerButtonText: { color: "#E6EAF2", fontSize: 13, fontWeight: "600" },
-  headerTitle: { color: "#F5F7FA", fontSize: 16, fontWeight: "700", flex: 1, textAlign: "center", marginHorizontal: 8 },
-  statusBanner: {
-    color: "#B9C4D8",
-    backgroundColor: "#18202D",
-    fontSize: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
+  headerButtonText: { color: colors.text, fontSize: typography.caption.fontSize, fontWeight: "600" },
+  headerTitle: {
+    color: colors.text,
+    fontSize: typography.heading.fontSize - 2,
+    fontWeight: "700",
+    flex: 1,
+    textAlign: "center",
+    marginHorizontal: spacing.sm,
   },
-  messagesContainer: { padding: 14, gap: 10, flexGrow: 1 },
-  emptyState: { flex: 1, alignItems: "center", justifyContent: "center", paddingHorizontal: 24, paddingVertical: 48 },
-  emptyTitle: { color: "#E6EAF2", fontSize: 16, fontWeight: "600", marginBottom: 6 },
-  emptyBody: { color: "#8F99AC", fontSize: 13, textAlign: "center" },
-  bubble: { borderRadius: 14, padding: 12, maxWidth: "84%" },
-  myBubble: { alignSelf: "flex-end", backgroundColor: "#284B7A" },
-  peerBubble: { alignSelf: "flex-start", backgroundColor: "#1C2331" },
-  replyTag: { color: "#A9B8D0", fontSize: 11, marginBottom: 4 },
-  messageText: { color: "#F5F7FA", fontSize: 15 },
-  deletedText: { color: "#9AA4B8", fontStyle: "italic" },
-  metaRow: { flexDirection: "row", alignItems: "center", gap: 8, marginTop: 6 },
-  metaChip: { color: "#D6E6FF", backgroundColor: "#365F96", borderRadius: 6, paddingHorizontal: 6, paddingVertical: 2, fontSize: 11 },
-  metaText: { color: "#9AA4B8", fontSize: 11 },
-  actionsRow: { flexDirection: "row", gap: 12, marginTop: 8 },
-  actionText: { color: "#C5D4EC", fontSize: 12, fontWeight: "600" },
-  deleteActionText: { color: "#F08C8C" },
+  bannerWrap: {
+    paddingHorizontal: spacing.md + 2,
+    paddingTop: spacing.sm,
+  },
+  statusBanner: {
+    color: colors.accentLavender,
+    backgroundColor: colors.surface,
+    fontSize: typography.caption.fontSize - 1,
+    paddingHorizontal: spacing.md + 2,
+    paddingVertical: spacing.sm,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.border,
+  },
+  messagesContainer: { padding: spacing.md + 2, gap: spacing.sm + 2, flexGrow: 1 },
+  emptyState: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: spacing.xl,
+    paddingVertical: spacing.xxl + spacing.lg,
+  },
+  emptyTitle: { color: colors.text, fontSize: typography.heading.fontSize - 2, fontWeight: "600", marginBottom: spacing.xs + 2 },
+  emptyBody: { color: colors.textMuted, fontSize: typography.caption.fontSize, textAlign: "center" },
+  bubble: { borderRadius: radii.lg, padding: spacing.md, maxWidth: "84%", borderWidth: 1 },
+  myBubble: { alignSelf: "flex-end", backgroundColor: colors.surfaceElevated, borderColor: colors.accentLavender },
+  peerBubble: { alignSelf: "flex-start", backgroundColor: colors.surface, borderColor: colors.border },
+  replyTag: { color: colors.accentLavender, fontSize: 11, marginBottom: spacing.xs },
+  messageText: { color: colors.text, fontSize: typography.body.fontSize },
+  deletedText: { color: colors.textMuted, fontStyle: "italic" },
+  metaRow: { flexDirection: "row", alignItems: "center", gap: spacing.sm, marginTop: spacing.xs + 2 },
+  metaChip: {
+    color: colors.textOnAccent,
+    backgroundColor: colors.accent,
+    borderRadius: radii.sm,
+    paddingHorizontal: spacing.xs + 2,
+    paddingVertical: 2,
+    fontSize: 11,
+    fontWeight: "600",
+  },
+  metaText: { color: colors.textMuted, fontSize: 11 },
+  actionsRow: { flexDirection: "row", gap: spacing.md, marginTop: spacing.sm },
+  actionText: { color: colors.accentLavender, fontSize: 12, fontWeight: "600" },
+  deleteActionText: { color: colors.danger },
   composer: {
     borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: "#242B38",
-    padding: 12,
-    gap: 8,
-    backgroundColor: "#121721",
+    borderTopColor: colors.border,
+    padding: spacing.md,
+    gap: spacing.sm,
+    backgroundColor: colors.surface,
   },
-  contextBar: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", paddingHorizontal: 4 },
-  contextText: { color: "#A9B8D0", fontSize: 12 },
-  contextCancel: { color: "#F08C8C", fontSize: 12, fontWeight: "600" },
+  contextBar: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", paddingHorizontal: spacing.xs },
+  contextText: { color: colors.textMuted, fontSize: 12 },
+  contextCancel: { color: colors.danger, fontSize: 12, fontWeight: "600" },
   intentsRow: { flexGrow: 0 },
   suggestionBar: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    backgroundColor: "#18202D",
-    borderRadius: 10,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    gap: 8,
+    backgroundColor: colors.surfaceElevated,
+    borderRadius: radii.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    paddingHorizontal: spacing.sm + 2,
+    paddingVertical: spacing.xs + 2,
+    gap: spacing.sm,
   },
-  suggestionText: { color: "#C5D4EC", fontSize: 12, flex: 1 },
-  suggestionActions: { flexDirection: "row", gap: 6 },
+  suggestionText: { color: colors.text, fontSize: 12, flex: 1 },
+  suggestionActions: { flexDirection: "row", gap: spacing.xs + 2 },
   suggestionConfirmChip: {
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 8,
-    backgroundColor: "#3D6FB6",
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.xs,
+    borderRadius: radii.md - 2,
+    backgroundColor: colors.accent,
   },
-  suggestionConfirmText: { color: "#FFFFFF", fontSize: 12, fontWeight: "600" },
+  suggestionConfirmText: { color: colors.textOnAccent, fontSize: 12, fontWeight: "600" },
   suggestionDismissChip: {
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 8,
-    backgroundColor: "#242B38",
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.xs,
+    borderRadius: radii.md - 2,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
   },
-  suggestionDismissText: { color: "#B9C4D8", fontSize: 12 },
+  suggestionDismissText: { color: colors.textMuted, fontSize: 12 },
   intentClearChip: {
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 14,
-    backgroundColor: "#2D2228",
-    marginRight: 8,
+    paddingHorizontal: spacing.sm + 2,
+    paddingVertical: spacing.xs + 1,
+    borderRadius: radii.pill,
+    backgroundColor: colors.dangerBg,
+    borderWidth: 1,
+    borderColor: colors.danger,
+    marginRight: spacing.sm,
   },
-  intentClearText: { color: "#F08C8C", fontSize: 12, fontWeight: "600" },
+  intentClearText: { color: colors.danger, fontSize: 12, fontWeight: "600" },
   intentChip: {
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 14,
-    backgroundColor: "#1C2331",
-    marginRight: 8,
+    paddingHorizontal: spacing.sm + 2,
+    paddingVertical: spacing.xs + 1,
+    borderRadius: radii.pill,
+    backgroundColor: colors.surfaceElevated,
+    borderWidth: 1,
+    borderColor: colors.border,
+    marginRight: spacing.sm,
   },
-  intentChipActive: { backgroundColor: "#3D6FB6" },
-  intentChipText: { color: "#B9C4D8", fontSize: 12 },
-  intentChipTextActive: { color: "#FFFFFF", fontWeight: "600" },
-  inputRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+  intentChipActive: { backgroundColor: colors.accent, borderColor: colors.accent },
+  intentChipText: { color: colors.textMuted, fontSize: 12 },
+  intentChipTextActive: { color: colors.textOnAccent, fontWeight: "600" },
+  inputRow: { flexDirection: "row", alignItems: "center", gap: spacing.sm },
   input: {
     flex: 1,
-    backgroundColor: "#1B2230",
-    color: "#F5F7FA",
-    borderRadius: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    fontSize: 15,
+    backgroundColor: colors.background,
+    color: colors.text,
+    borderRadius: radii.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm + 2,
+    fontSize: typography.body.fontSize,
   },
   sendButton: {
-    backgroundColor: "#3D6FB6",
-    borderRadius: 10,
-    paddingHorizontal: 16,
-    paddingVertical: 10,
+    backgroundColor: colors.accent,
+    borderRadius: radii.md,
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.sm + 2,
   },
-  sendButtonText: { color: "#FFFFFF", fontWeight: "700", fontSize: 14 },
+  sendButtonText: { color: colors.textOnAccent, fontWeight: "700", fontSize: typography.button.fontSize },
 });
