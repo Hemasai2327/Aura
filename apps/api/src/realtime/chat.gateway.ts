@@ -8,6 +8,7 @@ import {
   ConnectedSocket,
   MessageBody,
   OnGatewayConnection,
+  OnGatewayInit,
   SubscribeMessage,
   WebSocketGateway,
   WebSocketServer,
@@ -52,7 +53,7 @@ function extractSocketAccessToken(client: Socket): string | null {
     },
   },
 })
-export class ChatGateway implements OnGatewayConnection {
+export class ChatGateway implements OnGatewayInit, OnGatewayConnection {
   @WebSocketServer()
   server!: Server;
 
@@ -102,7 +103,33 @@ export class ChatGateway implements OnGatewayConnection {
     }
   }
 
+  afterInit(server: Server): void {
+    // Authenticate during Socket.IO handshake middleware so client.data.principal
+    // and scoped rooms are ready before the client receives "connect".
+    server.use(async (socket, next) => {
+      const accessToken = extractSocketAccessToken(socket);
+      if (!accessToken) {
+        next(new Error("unauthorized"));
+        return;
+      }
+      try {
+        const principal = await this.sessions.authenticate(accessToken);
+        await this.devices.assertActiveDevice(principal);
+        socket.data.principal = principal;
+        socket.join(`user:${principal.userId}`);
+        socket.join(`device:${principal.userId}:${principal.deviceId}`);
+        socket.join(`session:${principal.sessionId}`);
+        next();
+      } catch {
+        next(new Error("unauthorized"));
+      }
+    });
+  }
+
   async handleConnection(client: Socket): Promise<void> {
+    if (this.getPrincipal(client)) {
+      return;
+    }
     const accessToken = extractSocketAccessToken(client);
     if (!accessToken) {
       client.disconnect(true);
