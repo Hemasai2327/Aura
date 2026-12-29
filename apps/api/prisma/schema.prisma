@@ -12,18 +12,24 @@ model User {
   id                  String   @id @default(uuid())
   handle              String   @unique
   emailHash           String   @unique
+  identityProvider    String?
+  identitySubject     String?
   ageConfirmed18Plus  Boolean  @default(false)
   homeRegion          String   @default("ap-south-1")
   createdAt           DateTime @default(now())
   deletedAt           DateTime?
 
   devices             Device[]
+  sessions            DeviceSession[]
   consentRecords      ConsentRecord[]
   sentMessages        MessageEnvelope[] @relation("SenderMessages")
   invitesCreated      InviteToken[]     @relation("InviterTokens")
   moodEnvelopes       EncryptedMoodEnvelope[]
   blocksInitiated     BlockedUser[]     @relation("Blocker")
   blocksReceived      BlockedUser[]     @relation("Blocked")
+  conversationMembers ConversationMember[]
+
+  @@unique([identityProvider, identitySubject])
 }
 
 model Device {
@@ -35,8 +41,29 @@ model Device {
   revokedAt   DateTime?
   createdAt   DateTime @default(now())
 
-  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user        User            @relation(fields: [userId], references: [id], onDelete: Cascade)
   prekeys     Prekey[]
+  sessions    DeviceSession[]
+}
+
+model DeviceSession {
+  id                  String    @id @default(uuid())
+  userId              String
+  deviceId            String
+  familyId            String
+  accessTokenHash     String    @unique
+  refreshTokenHash    String    @unique
+  accessExpiresAt     DateTime
+  refreshExpiresAt    DateTime
+  revokedAt           DateTime?
+  replacedBySessionId String?
+  createdAt           DateTime  @default(now())
+
+  user                User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  device              Device    @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@index([userId, deviceId])
+  @@index([familyId])
 }
 
 model Prekey {
@@ -76,12 +103,16 @@ model BlockedUser {
 }
 
 model Conversation {
-  id        String               @id @default(uuid())
-  nextSeq   Int                  @default(1)
-  createdAt DateTime             @default(now())
+  id                  String               @id @default(uuid())
+  nextSeq             Int                  @default(1)
+  nextEventSeq        Int                  @default(1)
+  minRetainedEventSeq Int                  @default(1)
+  createdAt           DateTime             @default(now())
 
-  members   ConversationMember[]
-  messages  MessageEnvelope[]
+  members             ConversationMember[]
+  messages            MessageEnvelope[]
+  events              MessageEvent[]
+  outboxEvents        OutboxEvent[]
 }
 
 model ConversationMember {
@@ -91,16 +122,48 @@ model ConversationMember {
   joinedAt       DateTime     @default(now())
 
   conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([conversationId, userId])
+  @@index([userId])
 }
 
 // ZERO PLAINTEXT COLUMNS: text, intent, clarifications, and edits live inside ciphertextB64
 model MessageEnvelope {
-  id             String       @id @default(uuid())
+  id                 String           @id @default(uuid())
+  conversationId     String
+  clientMsgId        String
+  serverSeq          Int
+  senderUserId       String
+  senderDeviceId     String
+  cipherVersion      String
+  ciphertextB64      String
+  nonceB64           String
+  authTagB64         String
+  keyId              String
+  requestFingerprint String?
+  version            Int              @default(1)
+  deletedAt          DateTime?
+  createdAt          DateTime         @default(now())
+
+  conversation       Conversation     @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  sender             User             @relation("SenderMessages", fields: [senderUserId], references: [id], onDelete: Cascade)
+  receipts           MessageReceipt[]
+  events             MessageEvent[]
+
+  @@unique([conversationId, clientMsgId])
+  @@index([conversationId, serverSeq])
+}
+
+// Append-only per-conversation event journal (create | edit | tombstone)
+model MessageEvent {
+  id             String          @id @default(uuid())
   conversationId String
+  messageId      String
   clientMsgId    String
-  serverSeq      Int
+  eventSeq       Int
+  eventType      String          // create | edit | tombstone
+  version        Int
   senderUserId   String
   senderDeviceId String
   cipherVersion  String
@@ -108,14 +171,35 @@ model MessageEnvelope {
   nonceB64       String
   authTagB64     String
   keyId          String
+  deletedAt      DateTime?
+  createdAt      DateTime        @default(now())
+
+  conversation   Conversation    @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  message        MessageEnvelope @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  @@unique([conversationId, eventSeq])
+  @@index([conversationId, eventSeq])
+}
+
+// Transactional outbox for reliable event publication
+model OutboxEvent {
+  id             String       @id @default(uuid())
+  eventId        String
+  conversationId String
+  eventSeq       Int
+  eventType      String       // create | edit | tombstone
+  payloadJson    String
+  status         String       @default("pending") // pending | published | failed
+  attempts       Int          @default(0)
+  nextAttemptAt  DateTime     @default(now())
+  publishedAt    DateTime?
+  lastError      String?
   createdAt      DateTime     @default(now())
 
   conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
-  sender         User         @relation("SenderMessages", fields: [senderUserId], references: [id], onDelete: Cascade)
-  receipts       MessageReceipt[]
 
-  @@unique([conversationId, clientMsgId])
-  @@index([conversationId, serverSeq])
+  @@unique([eventId])
+  @@index([status, nextAttemptAt])
 }
 
 model MessageReceipt {
@@ -132,16 +216,17 @@ model MessageReceipt {
 
 // O(1) sender-key encrypted mood status
 model EncryptedMoodEnvelope {
-  id              String   @id @default(uuid())
-  userId          String
-  visibility      String   // only_me | selected_contacts | accepted_contacts
-  visibilityKeyId String
-  ciphertextB64   String
-  nonceB64        String
-  expiresAt       DateTime
-  updatedAt       DateTime @updatedAt
+  id                  String   @id @default(uuid())
+  userId              String
+  visibility          String   // only_me | selected_contacts | accepted_contacts
+  visibilityKeyId     String
+  allowedRecipientIds String[] @default([])
+  ciphertextB64       String
+  nonceB64            String
+  expiresAt           DateTime
+  updatedAt           DateTime @updatedAt
 
-  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user                User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 }
 
 model ConsentRecord {
@@ -157,12 +242,30 @@ model ConsentRecord {
 
 // Message-franking compatible abuse report (only user-approved proof)
 model AbuseReport {
-  id                String   @id @default(uuid())
-  reporterUserId    String
-  reportedUserId    String
-  reason            String
-  messageId         String?
-  senderSignatureB64 String?
+  id                  String    @id @default(uuid())
+  reporterUserId      String
+  reportedUserId      String
+  reason              String
+  messageId           String?
+  conversationId      String?
+  senderSignatureB64  String?
   userApprovedExcerpt String?
-  createdAt         DateTime @default(now())
+  verificationStatus  String    @default("unverified_user_report")
+  expiresAt           DateTime?
+  createdAt           DateTime  @default(now())
+}
+
+// External/web account deletion request requiring email verification proof
+model AccountDeletionRequest {
+  id          String    @id @default(uuid())
+  userId      String?
+  emailHash   String
+  tokenHash   String    @unique
+  status      String    @default("pending_verification") // pending_verification | completed | expired | cancelled
+  expiresAt   DateTime
+  completedAt DateTime?
+  createdAt   DateTime  @default(now())
+
+  @@index([emailHash])
+  @@index([status, expiresAt])
 }

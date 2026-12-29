@@ -1,8 +1,21 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { MessageEventsService } from "../dist/messages/message-events.service.js";
 import { MessagesService } from "../dist/messages/messages.service.js";
 import { PrivacyController } from "../dist/privacy/privacy.controller.js";
+import { ReportService } from "../dist/privacy/report.service.js";
 import { AuthController } from "../dist/auth/auth.controller.js";
+import { DeviceService } from "../dist/auth/device.service.js";
+import { InMemoryRateLimitStore, RateLimitService } from "../dist/auth/rate-limit.service.js";
+
+function createTestDeps(prisma) {
+  const devices = new DeviceService(prisma);
+  const rateLimit = new RateLimitService(new InMemoryRateLimitStore());
+  const sessions = {
+    revokeDeviceSessions: async () => {},
+  };
+  return { devices, rateLimit, sessions };
+}
 
 function createMockPrisma() {
   const members = [
@@ -11,7 +24,10 @@ function createMockPrisma() {
   ];
   const blocks = [];
   const envelopes = [];
+  const messageEvents = [];
+  const outboxEvents = [];
   let nextSeq = 1;
+  let nextEventSeq = 1;
 
   const prisma = {
     conversationMember: {
@@ -68,18 +84,38 @@ function createMockPrisma() {
         return row;
       },
     },
+    messageEvent: {
+      findFirst: async ({ where }) =>
+        messageEvents.find(
+          (e) =>
+            (!where.messageId || e.messageId === where.messageId) &&
+            (!where.eventType || e.eventType === where.eventType)
+        ) ?? null,
+    },
     device: {
       updateMany: async () => ({ count: 1 }),
     },
     $transaction: async (fn) => {
       const tx = {
         conversation: {
-          update: async () => {
-            nextSeq += 1;
-            return { nextSeq };
+          update: async ({ data }) => {
+            if (data.nextSeq?.increment) nextSeq += data.nextSeq.increment;
+            if (data.nextEventSeq?.increment) nextEventSeq += data.nextEventSeq.increment;
+            return { nextSeq, nextEventSeq };
           },
         },
         messageEnvelope: {
+          findUnique: async ({ where }) => {
+            if (where.id) return envelopes.find((e) => e.id === where.id) ?? null;
+            if (where.conversationId_clientMsgId) {
+              const { conversationId, clientMsgId } = where.conversationId_clientMsgId;
+              return (
+                envelopes.find((e) => e.conversationId === conversationId && e.clientMsgId === clientMsgId) ??
+                null
+              );
+            }
+            return null;
+          },
           create: async ({ data }) => {
             const row = {
               id: `msg-${envelopes.length + 1}`,
@@ -87,6 +123,47 @@ function createMockPrisma() {
               createdAt: new Date(),
             };
             envelopes.push(row);
+            return row;
+          },
+          update: async ({ where, data }) => {
+            const row = envelopes.find((e) => e.id === where.id);
+            Object.assign(row, data);
+            return row;
+          },
+          updateMany: async ({ where, data }) => {
+            let count = 0;
+            for (const row of envelopes) {
+              const matchId = where.id === undefined || row.id === where.id;
+              const matchDeletedAt =
+                where.deletedAt === undefined ||
+                (where.deletedAt === null ? (row.deletedAt ?? null) === null : row.deletedAt === where.deletedAt);
+              const matchVersion =
+                where.version === undefined || (row.version ?? 1) === where.version;
+              if (matchId && matchDeletedAt && matchVersion) {
+                Object.assign(row, data);
+                count += 1;
+              }
+            }
+            return { count };
+          },
+        },
+        messageEvent: {
+          findFirst: async ({ where }) =>
+            messageEvents.find(
+              (e) =>
+                (!where.messageId || e.messageId === where.messageId) &&
+                (!where.eventType || e.eventType === where.eventType)
+            ) ?? null,
+          create: async ({ data }) => {
+            const row = { id: `evt-${messageEvents.length + 1}`, ...data };
+            messageEvents.push(row);
+            return row;
+          },
+        },
+        outboxEvent: {
+          create: async ({ data }) => {
+            const row = { id: `out-${outboxEvents.length + 1}`, ...data };
+            outboxEvents.push(row);
             return row;
           },
         },
@@ -100,7 +177,8 @@ function createMockPrisma() {
 
 test("MessagesService enforces zero-plaintext, membership, idempotency, and monotonic serverSeq", async () => {
   const { prisma } = createMockPrisma();
-  const service = new MessagesService(prisma);
+  const { devices } = createTestDeps(prisma);
+  const service = new MessagesService(prisma, devices, new MessageEventsService(prisma));
 
   const baseEnvelope = {
     conversationId: "conv-1",
@@ -163,23 +241,47 @@ test("MessagesService enforces zero-plaintext, membership, idempotency, and mono
 
 test("PrivacyController evicts blocked pair sockets and broadcasts device.revoked", async () => {
   const { prisma } = createMockPrisma();
+  const { devices, rateLimit, sessions } = createTestDeps(prisma);
   const events = [];
   const mockGateway = {
     evictBlockedPair: async (a, b) => events.push(["evict", a, b]),
     broadcastDeviceRevoked: (u, d) => events.push(["revoked", u, d]),
+    disconnectDeviceSockets: (u, d) => events.push(["disconnect-device", u, d]),
+    disconnectUserSockets: (u) => events.push(["disconnect-user", u]),
   };
+  prisma.device.findUnique = async ({ where }) => ({
+    id: where.id,
+    userId: "u-ananya",
+    revokedAt: null,
+  });
 
-  const controller = new PrivacyController(prisma, mockGateway);
-  await controller.blockUser("u-ananya", "u-hemasai");
-  await controller.revokeDevice("u-ananya", "dev-old");
+  const controller = new PrivacyController(
+    prisma,
+    mockGateway,
+    sessions,
+    devices,
+    rateLimit,
+    new ReportService(prisma),
+    {
+      deleteAccount: async (p) => {
+        mockGateway.disconnectUserSockets(p.userId);
+        return { status: "deleted", deletedAt: new Date().toISOString(), retainedExceptions: [] };
+      },
+      createExternalDeletionRequest: async () => ({}),
+    }
+  );
+  const ananyaPrincipal = { userId: "u-ananya", deviceId: "dev-ananya", sessionId: "sess-ananya" };
+  await controller.blockUser(ananyaPrincipal, "u-hemasai");
+  await controller.revokeDevice(ananyaPrincipal, "dev-old");
 
   assert.deepEqual(events, [
     ["evict", "u-ananya", "u-hemasai"],
     ["revoked", "u-ananya", "dev-old"],
+    ["disconnect-device", "u-ananya", "dev-old"],
   ]);
 
   // Blocked user cannot send
-  const service = new MessagesService(prisma);
+  const service = new MessagesService(prisma, devices, new MessageEventsService(prisma));
   await assert.rejects(() =>
     service.storeEncryptedEnvelope("u-hemasai", {
       conversationId: "conv-1",
@@ -195,16 +297,19 @@ test("PrivacyController evicts blocked pair sockets and broadcasts device.revoke
   );
 });
 
-test("AuthController enforces 18+ age gating on registration", async () => {
+test("AuthController enforces verified Principal on device lookup", async () => {
   const { prisma } = createMockPrisma();
-  const auth = new AuthController(prisma);
+  const { devices, rateLimit } = createTestDeps(prisma);
+  prisma.device.findUnique = async ({ where }) => ({
+    id: where.id,
+    userId: "u-alice",
+    revokedAt: null,
+  });
+  const auth = new AuthController(prisma, {}, devices, rateLimit);
   await assert.rejects(() =>
-    auth.register({
-      handle: "minor_user",
-      emailHash: "hash",
-      ageConfirmed18Plus: false,
-      platform: "android",
-      identityKey: "pubKeyB64",
-    })
+    auth.getActiveDevices(
+      { userId: "u-alice", deviceId: "dev-a", sessionId: "sess-a" },
+      "u-bob"
+    )
   );
 });

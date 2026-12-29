@@ -1,55 +1,117 @@
-import type { StoredSession } from "./securePrefs";
+import { assertWebDemoMode, sanitizeAccountScope } from "./accountScope";
+import type { StoredSession, StoredSessionTokens } from "./securePrefs";
 
 const HIDE_LOCK_KEY = "aura.privacy.hide_lock_content";
 const ANTI_SCREENSHOT_KEY = "aura.privacy.anti_screenshot";
-const PRIVATE_KEY_STORE = "aura.crypto.device_private_key";
-const SESSION_STORE = "aura.auth.session";
+
+// Demo-mode ONLY ephemeral in-memory storage.
+// Authenticated session tokens, device identity, and private keys are NEVER written
+// to plaintext browser localStorage.
+const demoSessions = new Map<string, StoredSession>();
+const demoTokens = new Map<string, StoredSessionTokens>();
+const demoPrivateKeys = new Map<string, string>();
+let demoActiveUserId: string | null = null;
+
+function scopedId(userId: string): string {
+  return sanitizeAccountScope(userId);
+}
+
+export async function getStoredSessionForAccount(userId: string): Promise<StoredSession | null> {
+  assertWebDemoMode();
+  return demoSessions.get(scopedId(userId)) ?? null;
+}
+
+export async function getSessionTokensForAccount(
+  userId: string
+): Promise<StoredSessionTokens | null> {
+  assertWebDemoMode();
+  return demoTokens.get(scopedId(userId)) ?? null;
+}
+
+export async function getPrivateKeyB64ForAccount(userId: string): Promise<string | null> {
+  assertWebDemoMode();
+  return demoPrivateKeys.get(scopedId(userId)) ?? null;
+}
 
 export async function getStoredSession(): Promise<StoredSession | null> {
-  try {
-    const raw = globalThis.localStorage?.getItem(SESSION_STORE);
-    return raw ? (JSON.parse(raw) as StoredSession) : null;
-  } catch {
-    return null;
+  assertWebDemoMode();
+  if (!demoActiveUserId) return null;
+  return demoSessions.get(scopedId(demoActiveUserId)) ?? null;
+}
+
+export async function getSessionTokens(): Promise<StoredSessionTokens | null> {
+  assertWebDemoMode();
+  if (!demoActiveUserId) return null;
+  return demoTokens.get(scopedId(demoActiveUserId)) ?? null;
+}
+
+export async function saveSessionTokens(
+  tokens: StoredSessionTokens,
+  userId?: string
+): Promise<void> {
+  assertWebDemoMode();
+  const target = userId?.trim() || demoActiveUserId;
+  if (!target) {
+    throw new Error("No active demo user for ephemeral session tokens.");
+  }
+  demoTokens.set(scopedId(target), tokens);
+}
+
+export async function clearAccountSecrets(userId: string): Promise<void> {
+  assertWebDemoMode();
+  const scope = scopedId(userId);
+  demoTokens.delete(scope);
+  demoSessions.delete(scope);
+  demoPrivateKeys.delete(scope);
+  if (demoActiveUserId && scopedId(demoActiveUserId) === scope) {
+    demoActiveUserId = null;
+  }
+}
+
+export async function clearSession(userId?: string): Promise<void> {
+  assertWebDemoMode();
+  const target = userId?.trim() || demoActiveUserId;
+  if (target) {
+    await clearAccountSecrets(target);
+  } else {
+    demoActiveUserId = null;
   }
 }
 
 export async function getPrivateKeyB64(): Promise<string | null> {
-  try {
-    return globalThis.localStorage?.getItem(PRIVATE_KEY_STORE) ?? null;
-  } catch {
-    return null;
-  }
+  assertWebDemoMode();
+  if (!demoActiveUserId) return null;
+  return demoPrivateKeys.get(scopedId(demoActiveUserId)) ?? null;
 }
 
 export async function saveDeviceIdentity(
   session: StoredSession,
   privateKeyB64: string
 ): Promise<void> {
-  try {
-    globalThis.localStorage?.setItem(PRIVATE_KEY_STORE, privateKeyB64);
-    globalThis.localStorage?.setItem(SESSION_STORE, JSON.stringify(session));
-  } catch {
-    // Ignore in restricted browser contexts
-  }
+  assertWebDemoMode();
+  const scope = scopedId(session.userId);
+  demoPrivateKeys.set(scope, privateKeyB64);
+  demoSessions.set(scope, session);
+  demoActiveUserId = session.userId;
 }
 
 export async function updateStoredSession(patch: Partial<StoredSession>): Promise<void> {
+  assertWebDemoMode();
   const current = await getStoredSession();
   if (!current) return;
-  try {
-    globalThis.localStorage?.setItem(SESSION_STORE, JSON.stringify({ ...current, ...patch }));
-  } catch {
-    // Ignore in restricted browser contexts
-  }
+  demoSessions.set(scopedId(current.userId), { ...current, ...patch });
 }
 
 export async function getPrivacyPref(key: "hideLockContent" | "antiScreenshot"): Promise<boolean> {
   const storeKey = key === "hideLockContent" ? HIDE_LOCK_KEY : ANTI_SCREENSHOT_KEY;
   try {
-    return globalThis.localStorage?.getItem(storeKey) === "true";
+    const val = globalThis.localStorage?.getItem(storeKey) ?? null;
+    if (key === "hideLockContent") {
+      return val !== "false";
+    }
+    return val === "true";
   } catch {
-    return false;
+    return key === "hideLockContent";
   }
 }
 
@@ -65,5 +127,4 @@ export async function setPrivacyPref(
   }
 }
 
-export type { StoredSession };
-
+export type { StoredSession, StoredSessionTokens };

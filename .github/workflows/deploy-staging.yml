@@ -1,0 +1,175 @@
+name: Deploy Staging (Manual)
+
+# Strictly manual trigger — never auto-deploy on push to main.
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_staging:
+        description: "Type DEPLOY_STAGING to confirm manual staging deployment"
+        required: true
+        type: string
+      release_ref:
+        description: "Git ref or SHA to deploy (defaults to workflow dispatch SHA)"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: deploy-staging
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}/aura-api
+
+jobs:
+  validate-and-build:
+    name: Validate Staging Gates & Build Immutable Image
+    runs-on: ubuntu-24.04
+    environment: staging
+    outputs:
+      image_ref: ${{ steps.meta.outputs.image_ref }}
+      commit_sha: ${{ steps.meta.outputs.commit_sha }}
+
+    steps:
+      - name: Verify explicit staging confirmation
+        env:
+          CONFIRM_STAGING: ${{ inputs.confirm_staging }}
+        run: |
+          if [ "$CONFIRM_STAGING" != "DEPLOY_STAGING" ]; then
+            echo "::error::Deployment aborted: confirm_staging input must equal DEPLOY_STAGING."
+            exit 1
+          fi
+
+      - name: Checkout target ref
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_ref || github.sha }}
+
+      - name: Compute immutable SHA image tag
+        id: meta
+        run: |
+          COMMIT_SHA="$(git rev-parse HEAD)"
+          SHORT_SHA="$(git rev-parse --short=12 HEAD)"
+          IMAGE_REF="${REGISTRY}/${IMAGE_NAME}:sha-${COMMIT_SHA}"
+          echo "commit_sha=${COMMIT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "image_ref=${IMAGE_REF}" >> "$GITHUB_OUTPUT"
+          echo "Resolved immutable image tag: ${IMAGE_REF}"
+
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.14.0"
+          cache: "pnpm"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Generate Prisma client and build API workspace
+        run: |
+          pnpm --filter @aura/api prisma:generate
+          pnpm --filter @aura/contracts build
+          pnpm --filter @aura/crypto build
+          pnpm --filter @aura/api build
+
+      - name: Run repository security & release-gate checks
+        run: pnpm run security:check
+
+      - name: Validate staging environment & release gates (no secret values logged)
+        env:
+          NODE_ENV: staging
+          AURA_ENV: staging
+          AURA_AUTH_MODE: jwt-verified
+          AURA_IDENTITY_VERIFIER: oidc-jwks
+          AURA_ALLOW_DEV_AUTH: "false"
+          AURA_DEMO_MODE: "false"
+          AURA_API_URL: ${{ vars.STAGING_API_URL }}
+          AURA_SOCKET_URL: ${{ vars.STAGING_SOCKET_URL }}
+          CORS_ORIGIN: ${{ vars.STAGING_CORS_ORIGIN }}
+          INVITE_BASE_URL: ${{ vars.STAGING_INVITE_BASE_URL }}
+          AURA_OIDC_ISSUER: ${{ vars.STAGING_OIDC_ISSUER }}
+          AURA_OIDC_AUDIENCE: ${{ vars.STAGING_OIDC_AUDIENCE }}
+          DATABASE_URL: ${{ secrets.STAGING_DATABASE_URL }}
+          REDIS_URL: ${{ secrets.STAGING_REDIS_URL }}
+          JWT_ACCESS_SECRET: ${{ secrets.STAGING_JWT_ACCESS_SECRET }}
+          JWT_REFRESH_SECRET: ${{ secrets.STAGING_JWT_REFRESH_SECRET }}
+        run: |
+          node --input-type=module -e '
+            import { parseServerEnv } from "./apps/api/dist/config/env.js";
+            const required = [
+              "AURA_API_URL",
+              "AURA_SOCKET_URL",
+              "CORS_ORIGIN",
+              "INVITE_BASE_URL",
+              "AURA_OIDC_ISSUER",
+              "DATABASE_URL",
+              "REDIS_URL",
+              "JWT_ACCESS_SECRET",
+              "JWT_REFRESH_SECRET",
+            ];
+            const missing = required.filter((k) => !process.env[k] || !process.env[k].trim());
+            if (missing.length > 0) {
+              console.error("Missing required staging variables/secrets:", missing.join(", "));
+              process.exit(1);
+            }
+            const cfg = parseServerEnv(process.env);
+            if (cfg.allowDevAuth) throw new Error("AURA_ALLOW_DEV_AUTH must be false in staging.");
+            if (cfg.demoMode) throw new Error("AURA_DEMO_MODE must be false in staging.");
+            if (cfg.authMode !== "jwt-verified") throw new Error("AURA_AUTH_MODE must be jwt-verified in staging.");
+            if (cfg.identityVerifier !== "oidc-jwks") throw new Error("AURA_IDENTITY_VERIFIER must be oidc-jwks in staging.");
+            console.log("Staging env and release gate validation passed for", cfg.env);
+          '
+
+      - name: Validate staging Compose syntax
+        run: docker compose -f deploy/compose.staging.yml config --no-interpolate --quiet
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to container registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push immutable SHA-tagged API image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: apps/api/Dockerfile
+          target: runtime
+          push: true
+          tags: ${{ steps.meta.outputs.image_ref }}
+          labels: |
+            org.opencontainers.image.revision=${{ steps.meta.outputs.commit_sha }}
+            org.opencontainers.image.source=${{ github.repositoryUrl }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy-staging:
+    name: Staging Deployment Handoff
+    needs: validate-and-build
+    runs-on: ubuntu-24.04
+    environment: staging
+    steps:
+      - name: Record immutable release metadata
+        env:
+          IMAGE_REF: ${{ needs.validate-and-build.outputs.image_ref }}
+          COMMIT_SHA: ${{ needs.validate-and-build.outputs.commit_sha }}
+        run: |
+          {
+            echo "## Staging Release Candidate"
+            echo ""
+            echo "- Commit SHA: \`${COMMIT_SHA}\`"
+            echo "- Immutable Image: \`${IMAGE_REF}\`"
+            echo "- Compose File: \`deploy/compose.staging.yml\`"
+            echo "- Migration Mode: one-shot \`migrate\` service (\`prisma migrate deploy\`) before \`api\` starts"
+            echo ""
+            echo "Follow \`docs/ops/runbook.md\` for target-host deployment, smoke verification, and rollback checks."
+          } >> "$GITHUB_STEP_SUMMARY"

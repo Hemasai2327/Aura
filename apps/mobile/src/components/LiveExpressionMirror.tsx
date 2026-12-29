@@ -1,12 +1,14 @@
-import { useState } from "react";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { useEffect, useRef, useState } from "react";
+import { AppState, type AppStateStatus, Pressable, StyleSheet, Text, View } from "react-native";
 import {
   DEFAULT_CHARACTERS,
+  EphemeralExpressionSession,
   EXPRESSION_UI_LABEL,
   type AvatarCharacterId,
   type AvatarCustomization,
   type AvatarRigState,
   type MappedExpression,
+  type RivePresetExpression,
   type SituationContext,
 } from "@aura/avatar-engine";
 import { AuraCharacterAvatar } from "./AuraCharacterAvatar";
@@ -19,12 +21,135 @@ export interface LiveExpressionMirrorProps {
 
 const CHAR_IDS: AvatarCharacterId[] = ["luna", "kai", "milo", "nova"];
 
-export function LiveExpressionMirror({ enabled, onToggle }: LiveExpressionMirrorProps) {
+const NEUTRAL_RIG: AvatarRigState = {
+  smile: 0,
+  browFurrow: 0,
+  blink: 0,
+  mouthOpen: 0,
+};
+
+const MANUAL_PRESETS: Array<{
+  key: RivePresetExpression;
+  label: string;
+  rig: AvatarRigState;
+  suggestedIntent: MappedExpression["suggestedIntent"];
+  suggestedMood: MappedExpression["suggestedMood"];
+}> = [
+  {
+    key: "neutral",
+    label: "Neutral",
+    rig: NEUTRAL_RIG,
+    suggestedIntent: "calm",
+    suggestedMood: "Feeling calm",
+  },
+  {
+    key: "smile",
+    label: "Smile",
+    rig: { smile: 0.75, browFurrow: 0, blink: 0, mouthOpen: 0.1 },
+    suggestedIntent: "agreeing",
+    suggestedMood: "Available to chat",
+  },
+  {
+    key: "thinking",
+    label: "Focused",
+    rig: { smile: 0, browFurrow: 0.65, blink: 0, mouthOpen: 0 },
+    suggestedIntent: "busy",
+    suggestedMood: "A little busy",
+  },
+  {
+    key: "sleepy",
+    label: "Low energy",
+    rig: { smile: 0, browFurrow: 0, blink: 0.75, mouthOpen: 0.05 },
+    suggestedIntent: "calm",
+    suggestedMood: "Need quiet space",
+  },
+];
+
+export function LiveExpressionMirror({
+  enabled = false,
+  onToggle,
+}: LiveExpressionMirrorProps) {
+  const sessionRef = useRef(new EphemeralExpressionSession());
+  const latestRigRef = useRef<AvatarRigState>(NEUTRAL_RIG);
   const [charId, setCharId] = useState<AvatarCharacterId>("luna");
   const [glasses, setGlasses] = useState(false);
   const [situation] = useState<SituationContext>("casual");
+  const [rig, setRig] = useState<AvatarRigState>(NEUTRAL_RIG);
+  const [activePreset, setActivePreset] = useState<RivePresetExpression>("neutral");
+  const [status, setStatus] = useState(
+    "Camera off • Movement-based mirror (never a verified feeling). Use presets below."
+  );
+
+  function resetEphemeralState(reason: string) {
+    latestRigRef.current = NEUTRAL_RIG;
+    setRig(NEUTRAL_RIG);
+    setActivePreset("neutral");
+    setStatus(reason);
+  }
+
+  useEffect(() => {
+    const session = sessionRef.current;
+
+    const handleAppState = (nextState: AppStateStatus) => {
+      if (nextState === "background" || nextState === "inactive") {
+        session.killCameraOnBackground();
+        resetEphemeralState("Paused in background • Ephemeral buffers cleared");
+        if (enabled) {
+          onToggle(false);
+        }
+      }
+    };
+
+    const subscription = AppState.addEventListener("change", handleAppState);
+
+    if (!enabled) {
+      session.pauseCapture();
+      resetEphemeralState(
+        "Camera off • Movement-based mirror (never a verified feeling). Use presets below."
+      );
+      return () => {
+        subscription.remove();
+        session.killCameraOnBackground();
+      };
+    }
+
+    // Native VisionCamera/MediaPipe frame processors require an Expo prebuild dev client
+    // (see docs/validation/native-camera-spike.md). Until bound and permission is granted,
+    // keep capture gated via generation-token cancellation and fall back to manual presets.
+    const token = session.beginCaptureInit();
+    const gate = session.startCapture({
+      benchmarkedFps: 0,
+      thermalThrottled: false,
+      cameraOptIn: true,
+      permissionGranted: false,
+    });
+    if (!gate.started) {
+      // Ensure any late async init token is immediately invalidated.
+      session.completeCaptureInit(token, () => {
+        latestRigRef.current = NEUTRAL_RIG;
+      });
+      resetEphemeralState(
+        "Manual preset mode • Native camera module requires prebuild dev client (zero frames uploaded)"
+      );
+    }
+
+    return () => {
+      subscription.remove();
+      session.killCameraOnBackground();
+      latestRigRef.current = NEUTRAL_RIG;
+    };
+  }, [enabled, onToggle]);
+
+  function applyManualPreset(preset: (typeof MANUAL_PRESETS)[number]) {
+    latestRigRef.current = preset.rig;
+    setRig(preset.rig);
+    setActivePreset(preset.key);
+    setStatus(
+      `Manual preset: ${preset.label} • Local preview only (not auto-published)`
+    );
+  }
+
   const customization: AvatarCustomization = { ...DEFAULT_CHARACTERS[charId], hasGlasses: glasses };
-  const rig: AvatarRigState = { smile: 0.2, browFurrow: 0, blink: 0, mouthOpen: 0 };
 
   return (
     <View style={styles.card}>
@@ -34,9 +159,7 @@ export function LiveExpressionMirror({ enabled, onToggle }: LiveExpressionMirror
           <Text style={styles.label}>
             {EXPRESSION_UI_LABEL} • {DEFAULT_CHARACTERS[charId].name} ({situation})
           </Text>
-          <Text style={styles.sub}>
-            {enabled ? "Native camera frame processor ready" : "Tap Enable to mirror facial expressions"}
-          </Text>
+          <Text style={styles.sub}>{status}</Text>
           <View style={styles.chipRow}>
             {CHAR_IDS.map((id) => (
               <Pressable
@@ -53,6 +176,17 @@ export function LiveExpressionMirror({ enabled, onToggle }: LiveExpressionMirror
             >
               <Text style={styles.miniChipText}>Glasses</Text>
             </Pressable>
+          </View>
+          <View style={styles.chipRow}>
+            {MANUAL_PRESETS.map((preset) => (
+              <Pressable
+                key={preset.key}
+                onPress={() => applyManualPreset(preset)}
+                style={[styles.miniChip, activePreset === preset.key && styles.miniChipOn]}
+              >
+                <Text style={styles.miniChipText}>{preset.label}</Text>
+              </Pressable>
+            ))}
           </View>
         </View>
         <Pressable onPress={() => onToggle(!enabled)} style={[styles.btn, enabled && styles.btnOn]}>

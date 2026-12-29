@@ -76,6 +76,7 @@ export interface EncryptedMoodUpdateDTO {
   ciphertextB64: string;
   nonceB64: string;
   expiresAt: string;
+  allowedRecipientIds?: string[];
 }
 
 export interface ReportAbuseDTO {
@@ -146,3 +147,105 @@ export interface LockScreenNotificationDisplay {
   body: string;
   isFallback: boolean;
 }
+
+export interface RegisterDTO {
+  handle: string;
+  emailHash: string;
+  ageConfirmed18Plus: boolean;
+  platform: "ios" | "android" | "web";
+  identityKey: string;
+  termsVersion?: string;
+}
+
+export interface CreateSessionDTO {
+  identityAssertion: string;
+  handle: string;
+  platform: "ios" | "android" | "web";
+  identityKey: string;
+  deviceId?: string;
+  nonce?: string;
+  ageConfirmed18Plus: true;
+  termsAccepted: true;
+  privacyAccepted: true;
+  termsVersion: string;
+  privacyVersion: string;
+  optionalCameraAccepted?: boolean;
+}
+
+export interface RefreshSessionDTO {
+  refreshToken: string;
+}
+
+export interface LogoutSessionDTO {
+  refreshToken?: string;
+  revokeAllDevices?: boolean;
+}
+
+export interface AuthSessionResponse {
+  userId: string;
+  deviceId: string;
+  sessionId: string;
+  handle: string;
+  identityKey: string;
+  accessToken: string;
+  refreshToken: string;
+  accessExpiresAt: string;
+  refreshExpiresAt: string;
+}
+
+export interface ConversationParticipantSummary {
+  userId: string;
+  handle: string;
+  joinedAt: string;
+}
+
+export interface ConversationSummary {
+  id: string;
+  nextSeq: number;
+  createdAt: string;
+  participants: ConversationParticipantSummary[];
+}
+
+export interface ConversationListResponse {
+  conversations: ConversationSummary[];
+  nextCursor: string | null;
+}
+
+export interface PeerPublicDeviceKey {
+  deviceId: string;
+  userId: string;
+  platform: "ios" | "android" | "web";
+  identityKey: string;
+  createdAt: string;
+}
+
+export interface ConversationPeerKeysResponse {
+  conversationId: string;
+  devices: PeerPublicDeviceKey[];
+}
+
+export interface CreateDeletionRequestDTO {
+  emailHash: string;
+  handle?: string;
+}
+
+export interface DeletionRequestResponse {
+  requestId: string;
+  status: "pending_verification";
+  expiresAt: string;
+  message: string;
+}
+
+export interface DeletionReceipt {
+  status: "deleted";
+  deletedAt: string;
+  retainedExceptions: string[];
+}
+
+export interface RegisterPushTokenDTO {
+  token: string;
+  platform?: "ios" | "android" | "web";
+}
+
+export * from "./schemas.js";
+export * from "./events.js";

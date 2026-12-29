@@ -8,16 +8,76 @@ on:
 
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: aura
+          POSTGRES_PASSWORD: aura_ci_password
+          POSTGRES_DB: aura_ci
+        ports:
+          - 5435:5432
+        options: >-
+          --health-cmd="pg_isready -U aura -d aura_ci"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6380:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    env:
+      DATABASE_URL: postgresql://aura:aura_ci_password@localhost:5435/aura_ci?schema=public
+      REDIS_URL: redis://localhost:6380
+      PORT: "4000"
+      NODE_ENV: test
+      AURA_API_URL: http://127.0.0.1:4000/v1
+
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "22.14.0"
           cache: "pnpm"
+
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @aura/api prisma:generate
+      - run: pnpm run lint
       - run: pnpm run build
       - run: pnpm run typecheck
       - run: pnpm test
+      - run: pnpm run test:mobile
+      - run: pnpm run security:check
+      - name: Dependency vulnerability audit (advisory until Expo 52 upgrade)
+        continue-on-error: true
+        run: pnpm audit --audit-level=high
+
+      - name: Apply fresh DB migrations
+        run: pnpm --filter @aura/api exec prisma migrate deploy
+
+      - name: Run HTTP & Socket E2E smoke test
+        run: |
+          node apps/api/dist/main.js &
+          API_PID=$!
+          trap "kill $API_PID 2>/dev/null || true" EXIT
+          READY=0
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:4000/v1/health >/dev/null; then
+              READY=1
+              break
+            fi
+            sleep 1
+          done
+          if [ "$READY" -ne 1 ]; then
+            echo "API failed to become healthy on http://127.0.0.1:4000/v1/health" >&2
+            exit 1
+          fi
+          pnpm run test:e2e

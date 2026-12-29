@@ -20,7 +20,14 @@ export interface AuraCryptoAdapter {
   ): Promise<DecryptedMessagePayload>;
 }
 
-export { assertZeroPlaintextPayload } from "./guards.js";
+export {
+  assertCipherVersionAllowed,
+  assertZeroPlaintextPayload,
+  type CipherVersion,
+  type CipherVersionGuardOptions,
+  type CryptoRuntimeMode,
+  type ProductionCipherVersion,
+} from "./guards.js";
 
 /** O(1) sender-key ID rotation helper for AURA Mood visibility lists. */
 export function shouldRotateMoodSenderKey(
@@ -32,6 +39,25 @@ export function shouldRotateMoodSenderKey(
   return previousAllowedIds.some((id) => !nextSet.has(id));
 }
 
-export { assertOpaquePushPayload, formatLockScreenNotification } from "./push-notification.js";
+export {
+  assertOpaquePushPayload,
+  assertOpaqueWakeMetadata,
+  formatLockScreenNotification,
+} from "./push-notification.js";
 export { AlphaEnvelopeAdapter, generateAlphaDeviceKeypair } from "./adapters/alpha-envelope.js";
 export { LibsignalAdapterStub } from "./adapters/libsignal.stub.js";
+export {
+  ProductionCryptoAdapter,
+  buildEnvelopeAssociatedData,
+  type AssociatedDataInput,
+  type AuthenticatedSender,
+  type DeviceEnvelope,
+  type DriverDecryptRequest,
+  type DriverDecryptResponse,
+  type DriverEncryptRequest,
+  type DriverEncryptResponse,
+  type LocalDeviceContext,
+  type ProductionCryptoAdapterOptions,
+  type ProductionProtocolDriver,
+  type RecipientDeviceBundle,
+} from "./adapters/production-adapter.js";

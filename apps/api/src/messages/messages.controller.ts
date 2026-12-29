@@ -1,43 +1,109 @@
-import { Body, Controller, Delete, Get, Headers, Param, Patch, Post, Query } from "@nestjs/common";
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Param,
+  Patch,
+  Post,
+  Query,
+} from "@nestjs/common";
+import {
+  parseEditEnvelope,
+  parseEnvelope,
+  parseRecordReceiptDTO,
+  parseSyncQuery,
+  parseTombstoneEnvelope,
+  parseUuidParam,
+  type EncryptedEnvelopeDTO,
+  type RecordReceiptDTO,
+} from "@aura/contracts";
+import { CurrentPrincipal, type Principal } from "../auth/principal";
+import { RateLimitService } from "../auth/rate-limit.service";
+import { SchemaValidationPipe } from "../common/schema-validation.pipe";
 import { MessagesService } from "./messages.service";
-import type { EncryptedEnvelopeDTO } from "@aura/contracts";
 
 @Controller("messages")
 export class MessagesController {
-  constructor(private readonly messages: MessagesService) {}
+  constructor(
+    private readonly messages: MessagesService,
+    private readonly rateLimit: RateLimitService
+  ) {}
 
   @Post()
   async send(
-    @Headers("x-aura-user-id") userId: string,
-    @Body() body: EncryptedEnvelopeDTO
+    @CurrentPrincipal() principal: Principal,
+    @Body(new SchemaValidationPipe(parseEnvelope)) body: EncryptedEnvelopeDTO
   ) {
-    return this.messages.storeEncryptedEnvelope(userId, body);
+    await this.rateLimit.consume("messages.send", {
+      userId: principal.userId,
+      deviceId: principal.deviceId,
+    });
+    return this.messages.storeEncryptedEnvelope(principal.userId, body, principal);
   }
 
   @Get("sync")
   async sync(
-    @Headers("x-aura-user-id") userId: string,
-    @Query("conversationId") conversationId: string,
-    @Query("afterSeq") afterSeq = "0"
+    @CurrentPrincipal() principal: Principal,
+    @Query(new SchemaValidationPipe(parseSyncQuery))
+    query: { conversationId: string; afterSeq: number; limit?: number }
   ) {
-    return this.messages.syncSince(userId, conversationId, Number(afterSeq) || 0);
+    await this.rateLimit.consume("messages.sync", {
+      userId: principal.userId,
+      deviceId: principal.deviceId,
+    });
+    return this.messages.syncEventsSince(
+      principal.userId,
+      query.conversationId,
+      query.afterSeq,
+      query.limit ?? 50,
+      principal
+    );
   }
 
   @Patch(":id")
   async edit(
-    @Headers("x-aura-user-id") userId: string,
-    @Param("id") messageId: string,
-    @Body() body: Pick<EncryptedEnvelopeDTO, "ciphertextB64" | "nonceB64" | "authTagB64" | "keyId">
+    @CurrentPrincipal() principal: Principal,
+    @Param("id", new SchemaValidationPipe((v) => parseUuidParam(v, "id"))) messageId: string,
+    @Body(new SchemaValidationPipe(parseEditEnvelope))
+    body: Pick<EncryptedEnvelopeDTO, "ciphertextB64" | "nonceB64" | "authTagB64" | "keyId">
   ) {
-    return this.messages.editEncryptedEnvelope(userId, messageId, body);
+    await this.rateLimit.consume("messages.edit", {
+      userId: principal.userId,
+      deviceId: principal.deviceId,
+    });
+    return this.messages.editEncryptedEnvelope(principal.userId, messageId, body, principal);
   }
 
   @Delete(":id")
   async remove(
-    @Headers("x-aura-user-id") userId: string,
-    @Param("id") messageId: string,
-    @Body() body?: Partial<Pick<EncryptedEnvelopeDTO, "ciphertextB64" | "nonceB64" | "authTagB64" | "keyId">>
+    @CurrentPrincipal() principal: Principal,
+    @Param("id", new SchemaValidationPipe((v) => parseUuidParam(v, "id"))) messageId: string,
+    @Body(new SchemaValidationPipe(parseTombstoneEnvelope))
+    body?: Partial<Pick<EncryptedEnvelopeDTO, "ciphertextB64" | "nonceB64" | "authTagB64" | "keyId">>
   ) {
-    return this.messages.tombstoneEncryptedEnvelope(userId, messageId, body);
+    await this.rateLimit.consume("messages.delete", {
+      userId: principal.userId,
+      deviceId: principal.deviceId,
+    });
+    return this.messages.tombstoneEncryptedEnvelope(principal.userId, messageId, body, principal);
+  }
+
+  @Post(":id/receipt")
+  async receipt(
+    @CurrentPrincipal() principal: Principal,
+    @Param("id", new SchemaValidationPipe((v) => parseUuidParam(v, "id"))) messageId: string,
+    @Body(new SchemaValidationPipe(parseRecordReceiptDTO)) body: RecordReceiptDTO
+  ) {
+    await this.rateLimit.consume("messages.receipt", {
+      userId: principal.userId,
+      deviceId: principal.deviceId,
+    });
+    return this.messages.recordReceipt(
+      principal,
+      messageId,
+      body.status,
+      body.shareReadReceipts
+    );
   }
 }

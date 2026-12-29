@@ -6,12 +6,13 @@ import {
   EphemeralExpressionSession,
   EXPRESSION_UI_LABEL,
   mapBlendshapesToExpression,
-  selectAdaptiveQualityTier,
+  MIN_LANDMARK_CONFIDENCE,
   type AvatarCharacterId,
   type AvatarCustomization,
   type AvatarRigState,
   type MappedExpression,
   type PersonalBaseline,
+  type RivePresetExpression,
   type SituationContext,
 } from "@aura/avatar-engine";
 import { AuraCharacterAvatar } from "./AuraCharacterAvatar";
@@ -35,13 +36,61 @@ const SITUATIONS: Array<{ key: SituationContext; label: string }> = [
   { key: "playful", label: "Playful" },
 ];
 
+const NEUTRAL_BASELINE: PersonalBaseline = {
+  smileOffset: 0,
+  browOffset: 0,
+  blinkOffset: 0,
+};
+
+function extractLandmarkConfidence(result: {
+  faceLandmarks?: Array<Array<{ visibility?: number; presence?: number }>>;
+}): number {
+  const landmarks = result.faceLandmarks?.[0];
+  if (landmarks && landmarks.length > 0) {
+    const presenceScores = landmarks
+      .map((lm) => lm.presence)
+      .filter((s): s is number => typeof s === "number" && Number.isFinite(s) && s > 0);
+    if (presenceScores.length > 0) {
+      return presenceScores.reduce((sum, s) => sum + s, 0) / presenceScores.length;
+    }
+    const visibilityScores = landmarks
+      .map((lm) => lm.visibility)
+      .filter((s): s is number => typeof s === "number" && Number.isFinite(s) && s > 0);
+    if (visibilityScores.length > 0) {
+      return visibilityScores.reduce((sum, s) => sum + s, 0) / visibilityScores.length;
+    }
+    // MediaPipe FaceLandmarker omits per-landmark visibility/presence on some models
+    // after applying minFaceDetection/Presence/TrackingConfidence=MIN_LANDMARK_CONFIDENCE.
+    return MIN_LANDMARK_CONFIDENCE;
+  }
+  return 0;
+}
+
+const NEUTRAL_RIG: AvatarRigState = {
+  smile: 0,
+  browFurrow: 0,
+  blink: 0,
+  mouthOpen: 0,
+};
+
+const MANUAL_PRESETS: Array<{
+  key: RivePresetExpression;
+  label: string;
+  rig: AvatarRigState;
+}> = [
+  { key: "neutral", label: "Neutral", rig: NEUTRAL_RIG },
+  { key: "smile", label: "Smile", rig: { smile: 0.75, browFurrow: 0, blink: 0, mouthOpen: 0.1 } },
+  { key: "thinking", label: "Focused", rig: { smile: 0, browFurrow: 0.65, blink: 0, mouthOpen: 0 } },
+  { key: "sleepy", label: "Low energy", rig: { smile: 0, browFurrow: 0, blink: 0.75, mouthOpen: 0.05 } },
+];
+
 const importRemote = new Function("u", "return import(u)") as (url: string) => Promise<{
   FaceLandmarker: typeof FaceLandmarker;
   FilesetResolver: { forVisionTasks(basePath: string): Promise<unknown> };
 }>;
 
 export function LiveExpressionMirror({
-  enabled,
+  enabled = false,
   onToggle,
   onExpression,
 }: LiveExpressionMirrorProps) {
@@ -55,23 +104,23 @@ export function LiveExpressionMirror({
   const [charId, setCharId] = useState<AvatarCharacterId>("luna");
   const [glasses, setGlasses] = useState(false);
   const [situation, setSituation] = useState<SituationContext>("casual");
+  const [activePreset, setActivePreset] = useState<RivePresetExpression>("neutral");
   const [baseline, setBaseline] = useState<PersonalBaseline>({
     smileOffset: 0,
     browOffset: 0,
     blinkOffset: 0,
   });
-  const [rig, setRig] = useState<AvatarRigState>({
-    smile: 0.15,
-    browFurrow: 0,
-    blink: 0,
-    mouthOpen: 0,
-  });
-  const [status, setStatus] = useState("Off • Tap Use Camera to animate your character");
+  const [rig, setRig] = useState<AvatarRigState>(NEUTRAL_RIG);
+  const [status, setStatus] = useState(
+    "Camera off • Movement-based mirror only (never a verified feeling)"
+  );
 
   const situationRef = useRef(situation);
   situationRef.current = situation;
   const baselineRef = useRef(baseline);
   baselineRef.current = baseline;
+  const charIdRef = useRef(charId);
+  charIdRef.current = charId;
 
   function calibrateNeutral() {
     const raw = latestRawRef.current;
@@ -80,11 +129,19 @@ export function LiveExpressionMirror({
       browOffset: ((raw["browDownLeft"] ?? 0) + (raw["browDownRight"] ?? 0)) / 2,
       blinkOffset: ((raw["eyeBlinkLeft"] ?? 0) + (raw["eyeBlinkRight"] ?? 0)) / 2,
     });
-    setStatus("Calibrated neutral baseline in RAM!");
+    setStatus("Calibrated neutral movement baseline in RAM (never saved)");
+  }
+
+  function applyManualPreset(preset: (typeof MANUAL_PRESETS)[number]) {
+    setRig(preset.rig);
+    setActivePreset(preset.key);
+    setStatus(`Manual preset: ${preset.label} • Preview only (not auto-published)`);
   }
 
   useEffect(() => {
-    function stopAll() {
+    const session = sessionRef.current;
+
+    function clearBuffersAndTracks() {
       if (rafRef.current !== null) {
         cancelAnimationFrame(rafRef.current);
         rafRef.current = null;
@@ -93,64 +150,121 @@ export function LiveExpressionMirror({
         streamRef.current.getTracks().forEach((t) => t.stop());
         streamRef.current = null;
       }
-      sessionRef.current.killCameraOnBackground();
+      if (videoRef.current) {
+        videoRef.current.srcObject = null;
+      }
+      latestRawRef.current = {};
+      baselineRef.current = NEUTRAL_BASELINE;
+      setBaseline(NEUTRAL_BASELINE);
+      setRig(NEUTRAL_RIG);
+      setActivePreset("neutral");
+    }
+
+    function stopAll() {
+      clearBuffersAndTracks();
+      session.killCameraOnBackground();
     }
 
     if (!enabled) {
-      stopAll();
-      setStatus("Off • Tap Use Camera to animate your character");
+      session.pauseCapture();
+      clearBuffersAndTracks();
+      setStatus("Camera off • Movement-based mirror only (never a verified feeling)");
       return;
     }
 
-    let cancelled = false;
     const onVisibility = () => {
       if (document.hidden) {
         stopAll();
+        setStatus("Paused in background • Ephemeral buffers cleared");
         onToggle(false);
       }
     };
     document.addEventListener("visibilitychange", onVisibility);
 
+    const initToken = session.beginCaptureInit();
+    let cancelled = false;
+
     void (async () => {
       try {
-        setStatus("Starting local camera & MediaPipe...");
-        const tier = selectAdaptiveQualityTier(30, false, true);
-        sessionRef.current.startCamera(tier);
+        if (!navigator.mediaDevices?.getUserMedia) {
+          session.stopCapture("manual_only");
+          clearBuffersAndTracks();
+          setStatus("Camera unavailable • Use manual presets below");
+          return;
+        }
 
+        setStatus("Requesting opt-in camera permission (local RAM only)...");
         const stream = await navigator.mediaDevices.getUserMedia({
           video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } },
           audio: false,
         });
-        if (cancelled) {
+
+        const stopTracks = () => {
           stream.getTracks().forEach((t) => t.stop());
+        };
+
+        // Generation-token check: if stopped, paused, backgrounded, or unmounted while awaiting
+        // getUserMedia, immediately stop tracks and keep the session inactive.
+        if (cancelled || !session.completeCaptureInit(initToken, stopTracks)) {
+          stopTracks();
           return;
         }
+
+        const gate = session.startCapture({
+          benchmarkedFps: 30,
+          thermalThrottled: false,
+          cameraOptIn: true,
+          permissionGranted: true,
+        });
+        if (!gate.started) {
+          clearBuffersAndTracks();
+          setStatus("Manual preset mode • Device tier below camera threshold");
+          return;
+        }
+
         streamRef.current = stream;
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
           await videoRef.current.play();
         }
 
+        if (cancelled) {
+          stopAll();
+          return;
+        }
+
         if (!landmarkerRef.current) {
           const mp = await importRemote(VISION_ESM);
+          if (cancelled) {
+            stopAll();
+            return;
+          }
           const vision = await mp.FilesetResolver.forVisionTasks(WASM_URL);
+          if (cancelled) {
+            stopAll();
+            return;
+          }
           landmarkerRef.current = await mp.FaceLandmarker.createFromOptions(vision as never, {
             baseOptions: { modelAssetPath: MODEL_URL, delegate: "CPU" },
             runningMode: "VIDEO",
             numFaces: 1,
-            minFaceDetectionConfidence: 0.3,
-            minFacePresenceConfidence: 0.3,
-            minTrackingConfidence: 0.3,
+            minFaceDetectionConfidence: MIN_LANDMARK_CONFIDENCE,
+            minFacePresenceConfidence: MIN_LANDMARK_CONFIDENCE,
+            minTrackingConfidence: MIN_LANDMARK_CONFIDENCE,
             outputFaceBlendshapes: true,
           });
         }
 
-        setStatus(`${EXPRESSION_UI_LABEL} • active in RAM`);
-        let lastTime = performance.now();
+        if (cancelled) {
+          stopAll();
+          return;
+        }
+
+        setStatus(`${EXPRESSION_UI_LABEL} • Movement-only, in RAM (zero upload)`);
         let lastVideoTime = -1;
 
         const loop = () => {
-          if (cancelled) return;
+          if (cancelled || !session.isCapturing()) return;
           const video = videoRef.current;
           const landmarker = landmarkerRef.current;
           const now = performance.now();
@@ -163,8 +277,6 @@ export function LiveExpressionMirror({
             video.currentTime !== lastVideoTime
           ) {
             lastVideoTime = video.currentTime;
-            const dt = Math.max(0.016, (now - lastTime) / 1000);
-            lastTime = now;
 
             try {
               const result = landmarker.detectForVideo(video, now);
@@ -175,7 +287,11 @@ export function LiveExpressionMirror({
                   raw[cat.categoryName] = cat.score;
                 }
                 latestRawRef.current = raw;
-                const evalRes = sessionRef.current.processFrame(0.9, raw, dt);
+                const evalRes = session.processExpressionFrame({
+                  timestampMs: now,
+                  confidence: extractLandmarkConfidence(result),
+                  blendshapes: raw,
+                });
                 if (evalRes.active) {
                   const mapped = mapBlendshapesToExpression(
                     evalRes.smoothedBlendshapes,
@@ -183,24 +299,59 @@ export function LiveExpressionMirror({
                     baselineRef.current
                   );
                   setRig(mapped.rig);
+                  setActivePreset(mapped.preset);
                   setStatus(
-                    `${DEFAULT_CHARACTERS[charId].name} (${situationRef.current}): ${mapped.preset} → ${mapped.suggestedIntent}`
+                    `${DEFAULT_CHARACTERS[charIdRef.current].name} (${situationRef.current}): ${mapped.preset} movement cue`
                   );
+                  // Never auto-publishes mood; parent receives suggestion only for preview/explicit send.
                   onExpression(mapped, evalRes.statusMessage);
+                } else {
+                  latestRawRef.current = {};
+                  setRig(NEUTRAL_RIG);
+                  setActivePreset("neutral");
+                  setStatus(evalRes.statusMessage);
                 }
               } else {
-                sessionRef.current.processFrame(0.1, {}, dt);
-                setStatus("Looking for face — adjust angle or lighting");
+                // Face loss: clear ephemeral buffers and reset avatar rig to neutral.
+                latestRawRef.current = {};
+                session.processExpressionFrame({
+                  timestampMs: now,
+                  confidence: 0.1,
+                  blendshapes: {},
+                });
+                setRig(NEUTRAL_RIG);
+                setActivePreset("neutral");
+                setStatus("No face detected • Buffers cleared (neutral fallback)");
               }
             } catch (e) {
-              setStatus(e instanceof Error ? e.message : "Frame detection error");
+              session.stopCapture("error");
+              clearBuffersAndTracks();
+              setStatus(
+                e instanceof Error
+                  ? `Paused on error: ${e.message}`
+                  : "Paused on frame detection error"
+              );
+              onToggle(false);
+              return;
             }
           }
           rafRef.current = requestAnimationFrame(loop);
         };
         rafRef.current = requestAnimationFrame(loop);
       } catch (err) {
-        setStatus(err instanceof Error ? err.message : "Camera unavailable");
+        session.stopCapture("manual_only");
+        clearBuffersAndTracks();
+        const isDenied =
+          err instanceof Error &&
+          (err.name === "NotAllowedError" || err.name === "PermissionDeniedError");
+        setStatus(
+          isDenied
+            ? "Camera permission denied • Manual presets ready"
+            : err instanceof Error
+              ? `${err.message} • Manual presets ready`
+              : "Camera unavailable • Manual presets ready"
+        );
+        onToggle(false);
       }
     })();
 
@@ -209,14 +360,13 @@ export function LiveExpressionMirror({
       document.removeEventListener("visibilitychange", onVisibility);
       stopAll();
     };
-  }, [enabled, onExpression, onToggle, charId]);
+  }, [enabled, onExpression, onToggle]);
 
   const customization: AvatarCustomization = { ...DEFAULT_CHARACTERS[charId], hasGlasses: glasses };
 
   return (
     <View style={styles.card}>
       <View style={styles.topRow}>
-        {/* Visible live face preview */}
         {enabled ? (
           <video
             ref={videoRef}
@@ -234,11 +384,10 @@ export function LiveExpressionMirror({
           />
         ) : null}
 
-        {/* Floating animated Bitmoji / Character mirror */}
         <AuraCharacterAvatar customization={customization} rig={rig} size={64} />
 
         <View style={styles.info}>
-          <Text style={styles.label}>{EXPRESSION_UI_LABEL} • Character Hover</Text>
+          <Text style={styles.label}>{EXPRESSION_UI_LABEL} • Movement-based</Text>
           <Text style={styles.sub}>{status}</Text>
         </View>
 
@@ -254,7 +403,6 @@ export function LiveExpressionMirror({
         </View>
       </View>
 
-      {/* Default Character Switcher + Glasses Customizer */}
       <View style={styles.chipRow}>
         {CHAR_IDS.map((id) => (
           <Pressable
@@ -273,7 +421,6 @@ export function LiveExpressionMirror({
         </Pressable>
       </View>
 
-      {/* Situation Context Selector */}
       <View style={styles.chipRow}>
         {SITUATIONS.map((s) => (
           <Pressable
@@ -282,6 +429,18 @@ export function LiveExpressionMirror({
             style={[styles.miniChip, situation === s.key && styles.miniChipSit]}
           >
             <Text style={styles.miniChipText}>{s.label}</Text>
+          </Pressable>
+        ))}
+      </View>
+
+      <View style={styles.chipRow}>
+        {MANUAL_PRESETS.map((preset) => (
+          <Pressable
+            key={preset.key}
+            onPress={() => applyManualPreset(preset)}
+            style={[styles.miniChip, activePreset === preset.key && styles.miniChipOn]}
+          >
+            <Text style={styles.miniChipText}>{preset.label}</Text>
           </Pressable>
         ))}
       </View>

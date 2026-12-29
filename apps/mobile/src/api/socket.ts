@@ -2,9 +2,11 @@ import { io, type Socket } from "socket.io-client";
 import type {
   DecryptedMessagePayload,
   EncryptedEnvelopeDTO,
+  MessageEventDTO,
   ServerMessageEnvelope,
 } from "@aura/contracts";
 import { AlphaEnvelopeAdapter } from "@aura/crypto";
+import { getClientConfig } from "../config/env";
 
 export interface RealtimeMessageEvent {
   envelope: ServerMessageEnvelope;
@@ -16,18 +18,30 @@ export class AuraRealtimeClient {
   private readonly crypto = new AlphaEnvelopeAdapter();
 
   connect(
-    wsUrl: string,
+    wsUrl: string | undefined,
+    accessToken: string,
     userId: string,
     conversationId: string,
     localPrivateKeyB64: string,
     handlers: {
       onMessage: (event: RealtimeMessageEvent) => void;
+      onMessageEvent?: (event: MessageEventDTO) => void;
       onDeviceRevoked?: (deviceId: string) => void;
     }
   ): void {
+    if (process.env.EXPO_PUBLIC_DEMO_MODE === "true") {
+      throw new Error("Demo builds must never connect to a live WebSocket API.");
+    }
+    const config = getClientConfig();
+    if (config.demo) {
+      throw new Error("Demo builds must never connect to a live WebSocket API.");
+    }
+    if (!accessToken || typeof accessToken !== "string") {
+      throw new Error("Access token required to connect to realtime WebSocket API.");
+    }
     this.disconnect();
-    this.socket = io(wsUrl, {
-      auth: { userId },
+    this.socket = io(wsUrl ?? config.socketUrl, {
+      auth: { accessToken },
       transports: ["websocket"],
     });
 
@@ -58,6 +72,10 @@ export class AuraRealtimeClient {
           // Ignore envelopes encrypted for another device key
         }
       })();
+    });
+
+    this.socket.on("message.event", (evt: MessageEventDTO) => {
+      handlers.onMessageEvent?.(evt);
     });
 
     this.socket.on("device.revoked", (evt: { userId: string; deviceId: string }) => {
