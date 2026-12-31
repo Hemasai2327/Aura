@@ -13,6 +13,7 @@ export interface DraftInput {
   text: string;
   intent?: IntentLabel;
   clientMsgId?: string;
+  replyToMessageId?: string;
 }
 
 export interface LocalMessage {
@@ -24,6 +25,7 @@ export interface LocalMessage {
   senderDeviceId?: string;
   text: string;
   intent?: IntentLabel;
+  replyToMessageId?: string;
   status: LocalMessageStatus;
   eventSeq?: number;
   version: number;

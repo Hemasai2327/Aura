@@ -199,6 +199,9 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
           subtype: "text",
           messageId: entry.clientMsgId,
           text: entry.draft.text,
+          ...(entry.draft.replyToMessageId
+            ? { replyToMessageId: entry.draft.replyToMessageId }
+            : {}),
           intent: entry.draft.intent
             ? {
                 label: entry.draft.intent,
@@ -451,6 +454,7 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
         senderDeviceId: deps.currentDeviceId,
         text: draft.text,
         intent: draft.intent,
+        replyToMessageId: draft.replyToMessageId,
         status: "pending",
         version: 1,
         tombstoned: false,
@@ -661,6 +665,7 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
 
         let text = existing?.text ?? "";
         let intent = existing?.intent;
+        let replyToMessageId = existing?.replyToMessageId;
 
         const shouldDecrypt =
           deps.decryptEvent !== undefined &&
@@ -672,6 +677,7 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
           }
           text = decrypted.text;
           intent = decrypted.intent?.label ?? intent;
+          replyToMessageId = decrypted.replyToMessageId ?? replyToMessageId;
         }
 
         const merged = deps.chatStore.upsertMessage({
@@ -683,6 +689,7 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
           senderDeviceId: event.senderDeviceId,
           text,
           intent,
+          replyToMessageId,
           status: advanceMessageStatus(existing?.status ?? "delivered", "delivered"),
           eventSeq: event.eventSeq,
           version: Math.max(existing?.version ?? 0, event.version),

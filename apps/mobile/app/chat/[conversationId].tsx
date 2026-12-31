@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { CLARIFY_TEMPLATES, type IntentLabel, type MessageEventDTO } from "@aura/contracts";
+import {
+  CLARIFY_TEMPLATES,
+  type EncryptedEnvelopeDTO,
+  type IntentLabel,
+  type MessageEventDTO,
+} from "@aura/contracts";
 import { AlphaEnvelopeAdapter } from "@aura/crypto";
 import {
   detectAmbiguityLocally,
@@ -27,9 +32,22 @@ import {
   type DraftIntent,
 } from "../../src/features/chat/intent-state";
 import {
+  createChatService,
+  type ChatService,
+} from "../../src/features/chat/chat-service";
+import { createChatStore, type ChatStore } from "../../src/features/chat/chat-store";
+import {
+  canRetryMessageStatus,
+  countPendingOrFailedMessages,
+  formatMessageStatusLabel,
+  localMessageToUi,
+  type UiConversationMessage,
+} from "../../src/features/chat/chat-ui-helpers";
+import {
   incrementLocalSuppression,
   loadConversationMessages,
   loadSuppressionState,
+  openAccountStore,
   saveLocalMessage,
   setActiveAccount,
 } from "../../src/storage/localDb";
@@ -47,19 +65,6 @@ import { getClientConfig } from "../../src/config/env";
 import { colors, radii, spacing, typography } from "../../src/theme/tokens";
 
 const envelopeAdapter = new AlphaEnvelopeAdapter();
-
-interface ConversationMessage {
-  id: string;
-  sender: "me" | "peer";
-  text: string;
-  intent?: IntentLabel;
-  replyToMessageId?: string;
-  edited?: boolean;
-  deleted?: boolean;
-  isClarificationRequest?: boolean;
-  receiptStatus?: "sent" | "delivered" | "read" | "suppressed";
-  createdAt?: number;
-}
 
 function createMessageId(): string {
   const randomUuid = globalThis.crypto?.randomUUID;
@@ -90,7 +95,8 @@ export default function ConversationScreen() {
   const conversationId = typeof params.conversationId === "string" ? params.conversationId : "";
 
   const [session, setSession] = useState<StoredSession | null>(null);
-  const [messages, setMessages] = useState<ConversationMessage[]>([]);
+  const [messages, setMessages] = useState<UiConversationMessage[]>([]);
+  const [pendingCount, setPendingCount] = useState(0);
   const [draft, setDraft] = useState("");
   const [intentState, setIntentState] = useState<DraftIntent>(() => createDraftIntent());
   const [suppressionState, setSuppressionState] = useState<LocalSuppressionState>({
@@ -109,15 +115,32 @@ export default function ConversationScreen() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [isOffline, setIsOffline] = useState(isDemo);
   const [, setCooldownTick] = useState(0);
-  const messageIdsRef = useRef<Set<string>>(new Set());
+  const chatStoreRef = useRef<ChatStore>(createChatStore());
+  const chatServiceRef = useRef<ChatService | null>(null);
+  const apiClientRef = useRef<AuraApiClient | null>(null);
+  const clarificationIdsRef = useRef<Set<string>>(new Set());
 
-  useEffect(() => {
-    const ids = new Set<string>();
-    for (const m of messages) {
-      ids.add(m.id);
+  const syncUiFromStore = useCallback(() => {
+    if (!conversationId) {
+      setMessages([]);
+      setPendingCount(0);
+      return;
     }
-    messageIdsRef.current = ids;
-  }, [messages]);
+    const stored = chatStoreRef.current.getMessages(conversationId);
+    setPendingCount(countPendingOrFailedMessages(stored));
+    setMessages(
+      stored.map((m) => {
+        const ui = localMessageToUi(m);
+        if (
+          clarificationIdsRef.current.has(ui.id) ||
+          clarificationIdsRef.current.has(ui.clientMsgId)
+        ) {
+          ui.isClarificationRequest = true;
+        }
+        return ui;
+      })
+    );
+  }, [conversationId]);
 
   const lastClarifyAt = conversationId
     ? cooldownState.lastRequestedAtByConversation[conversationId]
@@ -148,27 +171,37 @@ export default function ConversationScreen() {
 
       if (storedSession || isDemo) {
         const storedMessages = await loadConversationMessages(conversationId);
-        setMessages(
-          storedMessages.map((m) => ({
-            id: m.id,
+        chatStoreRef.current.clear();
+        for (const m of storedMessages) {
+          const isDeleted = m.text === "Message deleted";
+          chatStoreRef.current.upsertMessage({
+            clientMsgId: m.id,
+            serverId: m.id,
+            conversationId,
             sender: m.sender,
-            text: m.text,
-            intent: m.intent,
-            deleted: m.text === "Message deleted",
-            receiptStatus: m.sender === "me" ? "sent" : undefined,
+            text: isDeleted ? "" : m.text,
+            intent: isDeleted ? undefined : m.intent,
+            status: m.sender === "me" ? "sent" : "delivered",
+            version: 1,
+            tombstoned: isDeleted,
+            retryCount: 0,
             createdAt: m.createdAt,
-          }))
-        );
+            updatedAt: m.createdAt,
+          });
+        }
+        syncUiFromStore();
       } else {
-        setMessages([]);
+        chatStoreRef.current.clear();
+        syncUiFromStore();
       }
     } catch (err) {
-      setMessages([]);
+      chatStoreRef.current.clear();
+      syncUiFromStore();
       setLoadError(
         err instanceof Error ? err.message : "Could not load conversation history."
       );
     }
-  }, [conversationId, isDemo]);
+  }, [conversationId, isDemo, syncUiFromStore]);
 
   useEffect(() => {
     void loadConversationData();
@@ -181,6 +214,7 @@ export default function ConversationScreen() {
 
     let cancelled = false;
     const realtime = new AuraRealtimeClient();
+    let localChatService: ChatService | null = null;
 
     void (async () => {
       const [tokens, privateKeyB64] = await Promise.all([
@@ -192,45 +226,25 @@ export default function ConversationScreen() {
       }
 
       const api = new AuraApiClient(session.deviceId, tokens.accessToken, config.apiBaseUrl);
+      const accountStore = openAccountStore(session.userId);
+      apiClientRef.current = api;
 
-      const handleMessageEvent = async (event: MessageEventDTO) => {
-        if (cancelled || event.conversationId !== conversationId) return;
-
-        const isSelf = event.senderUserId === session.userId;
-        const sender: "me" | "peer" = isSelf ? "me" : "peer";
-        const createdAt = Date.parse(event.createdAt) || Date.now();
-
-        if (event.eventType === "tombstone") {
-          setMessages((prev) =>
-            prev.map((m) =>
-              m.id === event.messageId || m.id === event.clientMsgId
-                ? { ...m, text: "Message deleted", intent: undefined, deleted: true }
-                : m
-            )
-          );
-          void saveLocalMessage({
-            id: event.messageId,
-            conversationId,
-            sender,
-            text: "Message deleted",
-            intent: undefined,
-            createdAt,
-          }).catch(() => {});
-          return;
-        }
-
-        // Ignore own duplicate create events already present locally.
-        if (
-          event.eventType === "create" &&
-          (messageIdsRef.current.has(event.messageId) ||
-            messageIdsRef.current.has(event.clientMsgId))
-        ) {
-          return;
-        }
-
-        let decrypted;
-        try {
-          decrypted = await envelopeAdapter.decryptMessageEnvelope(
+      const chatService = createChatService({
+        accountStore,
+        chatStore: chatStoreRef.current,
+        currentUserId: session.userId,
+        currentDeviceId: session.deviceId,
+        getPeerKeyBundle: (convId) => api.getPeerIdentityKey(convId),
+        encryptMessage: (input) =>
+          envelopeAdapter.encryptMessageEnvelope(
+            input.conversationId,
+            input.clientMsgId,
+            input.senderDeviceId,
+            input.peerPublicKeyB64,
+            input.payload
+          ),
+        decryptEvent: (event) =>
+          envelopeAdapter.decryptMessageEnvelope(
             {
               conversationId: event.conversationId,
               clientMsgId: event.clientMsgId,
@@ -243,64 +257,54 @@ export default function ConversationScreen() {
               createdAtClient: event.createdAt,
             },
             privateKeyB64
-          );
-        } catch {
-          // Ignore envelopes encrypted for another device key.
-          return;
-        }
+          ),
+        sendEnvelope: (envelope: EncryptedEnvelopeDTO, options) =>
+          api.sendEnvelope(envelope, options),
+        syncEvents: (convId, afterSeq, options) =>
+          api.syncMessageEvents(convId, afterSeq, 50, options),
+      });
+
+      localChatService = chatService;
+      chatServiceRef.current = chatService;
+
+      const persistAndSendReceipts = async (events: MessageEventDTO[]) => {
         if (cancelled) return;
-
-        const nextIntent = decrypted.intent?.label;
-        const isEdit = event.eventType === "edit";
-
-        messageIdsRef.current.add(event.messageId);
-        setMessages((prev) => {
-          const exists = prev.some(
-            (m) => m.id === event.messageId || m.id === event.clientMsgId
-          );
-          if (exists) {
-            if (!isEdit) return prev;
-            return prev.map((m) =>
-              m.id === event.messageId || m.id === event.clientMsgId
-                ? {
-                    ...m,
-                    id: event.messageId,
-                    text: decrypted.text,
-                    intent: nextIntent,
-                    edited: true,
-                    deleted: false,
-                  }
-                : m
-            );
+        const shareReadReceipts = await getPrivacyPref("shareReadReceipts").catch(() => true);
+        for (const event of events) {
+          if (event.conversationId !== conversationId) continue;
+          const stored = chatStoreRef.current.findMessage(conversationId, {
+            serverId: event.messageId,
+            clientMsgId: event.clientMsgId,
+          });
+          if (stored) {
+            void saveLocalMessage({
+              id: stored.serverId ?? stored.clientMsgId,
+              conversationId,
+              sender: stored.sender,
+              text: stored.tombstoned ? "Message deleted" : stored.text,
+              intent: stored.tombstoned ? undefined : stored.intent,
+              createdAt: stored.createdAt,
+            }).catch(() => {});
           }
-          return [
-            ...prev,
-            {
-              id: event.messageId,
-              sender,
-              text: decrypted.text,
-              intent: nextIntent,
-              replyToMessageId: decrypted.replyToMessageId,
-              edited: isEdit || undefined,
-              receiptStatus: isSelf ? "sent" : undefined,
-              createdAt,
-            },
-          ];
-        });
+          if (event.senderUserId !== session.userId && event.eventType === "create") {
+            void api.recordReceipt(event.messageId, "delivered", shareReadReceipts).catch(() => {});
+            void api.recordReceipt(event.messageId, "read", shareReadReceipts).catch(() => {});
+          }
+        }
+      };
 
-        void saveLocalMessage({
-          id: event.messageId,
-          conversationId,
-          sender,
-          text: decrypted.text,
-          intent: nextIntent,
-          createdAt,
-        }).catch(() => {});
-
-        if (!isSelf && event.eventType === "create") {
-          const shareReadReceipts = await getPrivacyPref("shareReadReceipts").catch(() => true);
-          void api.recordReceipt(event.messageId, "delivered", shareReadReceipts).catch(() => {});
-          void api.recordReceipt(event.messageId, "read", shareReadReceipts).catch(() => {});
+      const reconcileBatch = async (events: MessageEventDTO[]) => {
+        if (cancelled || events.length === 0) return;
+        try {
+          const result = await chatService.reconcileEvents(conversationId, events);
+          if (cancelled) return;
+          syncUiFromStore();
+          await persistAndSendReceipts(events);
+          if (result.resyncRequired) {
+            setStatusMessage("Some earlier messages could not be synced yet.");
+          }
+        } catch {
+          // Ignore envelopes encrypted for another device key or transient sync errors.
         }
       };
 
@@ -314,21 +318,46 @@ export default function ConversationScreen() {
           {
             onMessage: () => {},
             onMessageEvent: (event) => {
-              void handleMessageEvent(event);
+              void reconcileBatch([event]);
             },
           }
         );
         setIsOffline(false);
+
+        const afterSeq = chatStoreRef.current.getLastAppliedEventSeq(conversationId);
+        const syncRes = await api.syncMessageEvents(conversationId, afterSeq, 50);
+        if (!cancelled && syncRes.events.length > 0) {
+          await reconcileBatch(syncRes.events);
+        }
+        if (!cancelled) {
+          await chatService.flushOutbox(conversationId);
+          syncUiFromStore();
+        }
       } catch {
-        setIsOffline(true);
+        if (!cancelled) {
+          setIsOffline(true);
+        }
       }
     })();
 
     return () => {
       cancelled = true;
+      localChatService?.cancelForSessionChange();
+      if (chatServiceRef.current === localChatService) {
+        chatServiceRef.current = null;
+      }
+      apiClientRef.current = null;
       realtime.disconnect();
     };
-  }, [config.apiBaseUrl, config.demo, config.socketUrl, conversationId, isDemo, session]);
+  }, [
+    config.apiBaseUrl,
+    config.demo,
+    config.socketUrl,
+    conversationId,
+    isDemo,
+    session,
+    syncUiFromStore,
+  ]);
 
   const contactKey = conversationId || "default";
 
@@ -377,14 +406,31 @@ export default function ConversationScreen() {
     const draftPayload = buildPayload(trimmed, intentState);
 
     if (editingMessageId) {
-      const target = messages.find((m) => m.id === editingMessageId);
-      setMessages((prev) =>
-        prev.map((m) =>
-          m.id === editingMessageId
-            ? { ...m, text: draftPayload.text, edited: true, intent: draftPayload.intent }
-            : m
-        )
-      );
+      const target = chatStoreRef.current.findMessage(conversationId, {
+        serverId: editingMessageId,
+        clientMsgId: editingMessageId,
+      });
+      const editedAt = Date.now();
+      chatStoreRef.current.upsertMessage({
+        clientMsgId: target?.clientMsgId ?? editingMessageId,
+        serverId: target?.serverId ?? editingMessageId,
+        conversationId,
+        sender: target?.sender ?? "me",
+        senderUserId: target?.senderUserId ?? session?.userId,
+        senderDeviceId: target?.senderDeviceId ?? session?.deviceId,
+        text: draftPayload.text,
+        intent: draftPayload.intent,
+        replyToMessageId: target?.replyToMessageId,
+        status: target?.status ?? "sent",
+        eventSeq: target?.eventSeq,
+        version: (target?.version ?? 1) + 1,
+        tombstoned: false,
+        retryCount: target?.retryCount ?? 0,
+        createdAt: target?.createdAt ?? editedAt,
+        updatedAt: editedAt,
+      });
+      syncUiFromStore();
+
       if (session || isDemo) {
         void saveLocalMessage({
           id: editingMessageId,
@@ -392,16 +438,23 @@ export default function ConversationScreen() {
           sender: target?.sender ?? "me",
           text: draftPayload.text,
           intent: draftPayload.intent,
-          createdAt: target?.createdAt ?? Date.now(),
+          createdAt: target?.createdAt ?? editedAt,
         }).catch(() => {});
       }
 
       let remoteNotice = "Message updated.";
       if (!isDemo && session) {
-        const tokens = await getSessionTokens().catch(() => null);
-        if (tokens?.accessToken) {
+        const client =
+          apiClientRef.current ??
+          (await getSessionTokens()
+            .then((t) =>
+              t?.accessToken
+                ? new AuraApiClient(session.deviceId, t.accessToken, config.apiBaseUrl)
+                : null
+            )
+            .catch(() => null));
+        if (client) {
           try {
-            const client = new AuraApiClient(session.deviceId, tokens.accessToken, config.apiBaseUrl);
             const peerKey = await client.getPeerIdentityKey(conversationId);
             if (!peerKey) {
               throw new Error("Peer key unavailable");
@@ -449,67 +502,202 @@ export default function ConversationScreen() {
 
     const messageId = createMessageId();
     const createdAt = Date.now();
-    const payload = buildMessageDraft({
-      messageId,
-      text: draftPayload.text,
-      replyToMessageId,
-      intent: draftPayload.intent,
-      iconKey: draftPayload.intent,
-    });
+    const currentReplyTo = replyToMessageId;
 
-    const newMsg: ConversationMessage = {
-      id: messageId,
-      sender: "me",
-      text: payload.text,
-      intent: payload.intent?.label,
-      replyToMessageId: payload.replyToMessageId,
-      receiptStatus: "sent",
-      createdAt,
-    };
-
-    setMessages((prev) => [...prev, newMsg]);
     setDraft("");
     setSafetyHoldActive(false);
     setIntentState(clearIntent(intentState));
     setReplyToMessageId(undefined);
     setStatusMessage(null);
 
+    const activeChatService = chatServiceRef.current;
+    if (!isDemo && session && activeChatService) {
+      try {
+        await activeChatService.sendDraft(conversationId, {
+          text: draftPayload.text,
+          intent: draftPayload.intent,
+          clientMsgId: messageId,
+          replyToMessageId: currentReplyTo,
+        });
+        syncUiFromStore();
+
+        await activeChatService.flushOutbox(conversationId);
+        syncUiFromStore();
+
+        const finalMsg = chatStoreRef.current.findMessage(conversationId, {
+          clientMsgId: messageId,
+        });
+        if (finalMsg?.status === "sent" || finalMsg?.status === "delivered" || finalMsg?.status === "read") {
+          setIsOffline(false);
+        } else if (finalMsg?.status === "failed") {
+          setStatusMessage(finalMsg.errorMessage ?? "Message failed to send.");
+        } else {
+          setIsOffline(true);
+          setStatusMessage("Queued locally; will retry when online.");
+        }
+      } catch (err) {
+        syncUiFromStore();
+        setIsOffline(true);
+        setStatusMessage(
+          err instanceof Error ? err.message : "Queued locally; will retry when online."
+        );
+      }
+      return;
+    }
+
+    chatStoreRef.current.upsertMessage({
+      clientMsgId: messageId,
+      serverId: messageId,
+      conversationId,
+      sender: "me",
+      senderUserId: session?.userId,
+      senderDeviceId: session?.deviceId,
+      text: draftPayload.text,
+      intent: draftPayload.intent,
+      replyToMessageId: currentReplyTo,
+      status: isDemo ? "sent" : "pending",
+      version: 1,
+      tombstoned: false,
+      retryCount: 0,
+      createdAt,
+      updatedAt: createdAt,
+    });
+    syncUiFromStore();
+
     if (session || isDemo) {
       void saveLocalMessage({
-        id: newMsg.id,
+        id: messageId,
         conversationId,
         sender: "me",
-        text: newMsg.text,
-        intent: newMsg.intent,
+        text: draftPayload.text,
+        intent: draftPayload.intent,
         createdAt,
       }).catch(() => {});
     }
+  }, [
+    config.apiBaseUrl,
+    conversationId,
+    draft,
+    editingMessageId,
+    intentState,
+    isDemo,
+    replyToMessageId,
+    session,
+    syncUiFromStore,
+  ]);
 
-    if (!isDemo && session) {
-      const tokens = await getSessionTokens().catch(() => null);
-      if (tokens?.accessToken) {
-        try {
-          const client = new AuraApiClient(session.deviceId, tokens.accessToken, config.apiBaseUrl);
-          const peerKey = await client.getPeerIdentityKey(conversationId);
-          if (peerKey) {
-            await client.sendEncryptedMessage(conversationId, messageId, peerKey, payload);
-            setIsOffline(false);
-          }
-        } catch {
-          setIsOffline(true);
-          setStatusMessage("Saved locally; will retry when online.");
-        }
+  const handleRetryMessage = useCallback(
+    async (clientMsgId: string) => {
+      const activeChatService = chatServiceRef.current;
+      if (!conversationId || !activeChatService) return;
+
+      const existingMsg = chatStoreRef.current.findMessage(conversationId, { clientMsgId });
+      if (!existingMsg) return;
+
+      const existingOutbox = chatStoreRef.current
+        .getOutbox(conversationId)
+        .find((entry) => entry.clientMsgId === clientMsgId);
+      if (existingOutbox) {
+        chatStoreRef.current.upsertOutboxEntry({
+          ...existingOutbox,
+          status: "pending",
+          nextRetryAt: undefined,
+          nonRetryable: undefined,
+          lastErrorStatus: undefined,
+          updatedAt: Date.now(),
+        });
+      }
+      chatStoreRef.current.upsertMessage({
+        ...existingMsg,
+        status: "pending",
+        errorCode: undefined,
+        errorMessage: undefined,
+        nextRetryAt: undefined,
+        updatedAt: Date.now(),
+      });
+      syncUiFromStore();
+
+      await activeChatService.flushOutbox(conversationId);
+      syncUiFromStore();
+
+      const updated = chatStoreRef.current.findMessage(conversationId, { clientMsgId });
+      if (updated?.status === "sent" || updated?.status === "delivered" || updated?.status === "read") {
+        setIsOffline(false);
+        setStatusMessage("Message sent.");
+      } else if (updated?.status === "failed") {
+        setStatusMessage(updated.errorMessage ?? "Retry failed.");
+      } else {
+        setIsOffline(true);
+        setStatusMessage("Still offline; message remains queued.");
+      }
+    },
+    [conversationId, syncUiFromStore]
+  );
+
+  const handleRetrySync = useCallback(async () => {
+    const activeChatService = chatServiceRef.current;
+    const api = apiClientRef.current;
+    if (!conversationId || !activeChatService) return;
+
+    const now = Date.now();
+    for (const entry of chatStoreRef.current.getOutbox(conversationId)) {
+      if (entry.nextRetryAt !== undefined && entry.nextRetryAt > now) {
+        chatStoreRef.current.upsertOutboxEntry({
+          ...entry,
+          nextRetryAt: undefined,
+          updatedAt: now,
+        });
       }
     }
-  }, [config.apiBaseUrl, conversationId, draft, editingMessageId, intentState, isDemo, messages, replyToMessageId, session]);
+
+    try {
+      await activeChatService.flushOutbox(conversationId);
+      if (api) {
+        const afterSeq = chatStoreRef.current.getLastAppliedEventSeq(conversationId);
+        const syncRes = await api.syncMessageEvents(conversationId, afterSeq, 50);
+        if (syncRes.events.length > 0) {
+          await activeChatService.reconcileEvents(conversationId, syncRes.events);
+        }
+      }
+      syncUiFromStore();
+      setIsOffline(false);
+      setStatusMessage("Synced.");
+    } catch {
+      syncUiFromStore();
+      setIsOffline(true);
+      setStatusMessage("Still offline; queued messages are safe locally.");
+    }
+  }, [conversationId, syncUiFromStore]);
 
   const handleDelete = useCallback(async (messageId: string) => {
-    const target = messages.find((m) => m.id === messageId);
-    setMessages((prev) =>
-      prev.map((m) =>
-        m.id === messageId ? { ...m, text: "Message deleted", deleted: true, intent: undefined } : m
-      )
-    );
+    const target = chatStoreRef.current.findMessage(conversationId, {
+      serverId: messageId,
+      clientMsgId: messageId,
+    });
+    const now = Date.now();
+    chatStoreRef.current.upsertMessage({
+      clientMsgId: target?.clientMsgId ?? messageId,
+      serverId: target?.serverId ?? messageId,
+      conversationId,
+      sender: target?.sender ?? "me",
+      senderUserId: target?.senderUserId ?? session?.userId,
+      senderDeviceId: target?.senderDeviceId ?? session?.deviceId,
+      text: "",
+      intent: undefined,
+      status: target?.status ?? "sent",
+      eventSeq: target?.eventSeq,
+      version: (target?.version ?? 1) + 1,
+      tombstoned: true,
+      deletedAt: new Date(now).toISOString(),
+      retryCount: target?.retryCount ?? 0,
+      createdAt: target?.createdAt ?? now,
+      updatedAt: now,
+    });
+    if (target) {
+      chatStoreRef.current.removeOutboxEntry(conversationId, target.clientMsgId);
+    }
+    syncUiFromStore();
+
     if ((session || isDemo) && conversationId) {
       void saveLocalMessage({
         id: messageId,
@@ -517,7 +705,7 @@ export default function ConversationScreen() {
         sender: target?.sender ?? "me",
         text: "Message deleted",
         intent: undefined,
-        createdAt: target?.createdAt ?? Date.now(),
+        createdAt: target?.createdAt ?? now,
       }).catch(() => {});
     }
     if (editingMessageId === messageId) {
@@ -527,10 +715,17 @@ export default function ConversationScreen() {
 
     let remoteNotice = "Message deleted.";
     if (!isDemo && session) {
-      const tokens = await getSessionTokens().catch(() => null);
-      if (tokens?.accessToken) {
+      const client =
+        apiClientRef.current ??
+        (await getSessionTokens()
+          .then((t) =>
+            t?.accessToken
+              ? new AuraApiClient(session.deviceId, t.accessToken, config.apiBaseUrl)
+              : null
+          )
+          .catch(() => null));
+      if (client) {
         try {
-          const client = new AuraApiClient(session.deviceId, tokens.accessToken, config.apiBaseUrl);
           await client.deleteMessage(messageId);
           setIsOffline(false);
         } catch {
@@ -542,7 +737,7 @@ export default function ConversationScreen() {
       }
     }
     setStatusMessage(remoteNotice);
-  }, [config.apiBaseUrl, conversationId, editingMessageId, isDemo, messages, session]);
+  }, [config.apiBaseUrl, conversationId, editingMessageId, isDemo, session, syncUiFromStore]);
 
   const handleRequestClarification = useCallback(() => {
     if (!conversationId) return;
@@ -556,17 +751,25 @@ export default function ConversationScreen() {
     setCooldownState(nextCooldown);
 
     const messageId = createMessageId();
-    const clarifyMsg: ConversationMessage = {
-      id: messageId,
+    clarificationIdsRef.current.add(messageId);
+    chatStoreRef.current.upsertMessage({
+      clientMsgId: messageId,
+      serverId: messageId,
+      conversationId,
       sender: "me",
+      senderUserId: session?.userId,
+      senderDeviceId: session?.deviceId,
       text: CLARIFY_TEMPLATES[0],
-      isClarificationRequest: true,
-      receiptStatus: "sent",
+      status: "sent",
+      version: 1,
+      tombstoned: false,
+      retryCount: 0,
       createdAt: now,
-    };
-    setMessages((prev) => [...prev, clarifyMsg]);
+      updatedAt: now,
+    });
+    syncUiFromStore();
     setStatusMessage("Clarification check added.");
-  }, [conversationId, cooldownState]);
+  }, [conversationId, cooldownState, session, syncUiFromStore]);
 
   const handleSilentDecline = useCallback(
     (messageId: string) => {
@@ -615,9 +818,21 @@ export default function ConversationScreen() {
             message={
               isDemo
                 ? "Offline demo mode. Messages stay on this device."
-                : "Offline. Local changes will need a connection to sync."
+                : pendingCount > 0
+                  ? `Offline. ${pendingCount} queued message${pendingCount === 1 ? "" : "s"} waiting to sync.`
+                  : "Offline. Local changes will need a connection to sync."
             }
           />
+          {!isDemo && pendingCount > 0 ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Retry syncing queued messages"
+              onPress={() => void handleRetrySync()}
+              style={styles.retrySyncButton}
+            >
+              <Text style={styles.retrySyncText}>Retry sync</Text>
+            </Pressable>
+          ) : null}
         </View>
       ) : null}
 
@@ -647,17 +862,18 @@ export default function ConversationScreen() {
             if (msg.isClarificationRequest && msg.sender === "peer" && isDismissed) {
               return null;
             }
+            const statusLabel = msg.status ? formatMessageStatusLabel(msg.status) : null;
             const labelParts = [
               msg.sender === "me" ? "You" : "Peer",
               msg.deleted ? "deleted message" : msg.text,
               msg.intent ? `intent ${msg.intent}` : null,
               msg.edited ? "edited" : null,
-              msg.receiptStatus ? `status ${msg.receiptStatus}` : null,
+              statusLabel ? `status ${statusLabel}` : null,
             ].filter(Boolean);
 
             return (
               <View
-                key={msg.id}
+                key={msg.clientMsgId}
                 accessible
                 accessibilityLabel={labelParts.join(", ")}
                 style={[styles.bubble, msg.sender === "me" ? styles.myBubble : styles.peerBubble]}
@@ -671,13 +887,30 @@ export default function ConversationScreen() {
                 <View style={styles.metaRow}>
                   {msg.intent ? <Text style={styles.metaChip}>{msg.intent}</Text> : null}
                   {msg.edited ? <Text style={styles.metaText}>Edited</Text> : null}
-                  {msg.receiptStatus ? (
-                    <Text style={styles.metaText}>{msg.receiptStatus}</Text>
+                  {statusLabel ? (
+                    <Text
+                      style={[
+                        styles.metaText,
+                        msg.status === "read" && styles.readReceiptText,
+                        msg.status === "failed" && styles.failedReceiptText,
+                      ]}
+                    >
+                      {statusLabel}
+                    </Text>
                   ) : null}
                 </View>
 
                 {!msg.deleted ? (
                   <View style={styles.actionsRow}>
+                    {msg.sender === "me" && canRetryMessageStatus(msg.status) && msg.status === "failed" ? (
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel="Retry sending failed message"
+                        onPress={() => void handleRetryMessage(msg.clientMsgId)}
+                      >
+                        <Text style={styles.actionText}>Retry</Text>
+                      </Pressable>
+                    ) : null}
                     <Pressable
                       accessibilityRole="button"
                       accessibilityLabel="Reply to message"
@@ -875,6 +1108,21 @@ const styles = StyleSheet.create({
   bannerWrap: {
     paddingHorizontal: spacing.md + 2,
     paddingTop: spacing.sm,
+    gap: spacing.xs,
+  },
+  retrySyncButton: {
+    alignSelf: "flex-start",
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.xs,
+    borderRadius: radii.md - 2,
+    backgroundColor: colors.surfaceElevated,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  retrySyncText: {
+    color: colors.accentLavender,
+    fontSize: typography.caption.fontSize - 1,
+    fontWeight: "600",
   },
   statusBanner: {
     color: colors.accentLavender,
@@ -912,6 +1160,8 @@ const styles = StyleSheet.create({
     fontWeight: "600",
   },
   metaText: { color: colors.textMuted, fontSize: 11 },
+  readReceiptText: { color: colors.accentLavender, fontWeight: "600" },
+  failedReceiptText: { color: colors.danger, fontWeight: "600" },
   actionsRow: { flexDirection: "row", gap: spacing.md, marginTop: spacing.sm },
   actionText: { color: colors.accentLavender, fontSize: 12, fontWeight: "600" },
   deleteActionText: { color: colors.danger },

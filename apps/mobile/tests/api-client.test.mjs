@@ -218,3 +218,60 @@ test("AuraApiClient.flushOutbox skips malformed or pendingDraft entries without 
     globalThis.fetch = prevFetch;
   }
 });
+
+test("AuraApiClient.sendEnvelope maps ServerMessageEnvelope to MessageAck and forwards AbortSignal", async () => {
+  const AuraApiClient = loadAuraApiClient();
+  const prevFetch = globalThis.fetch;
+  let capturedSignal;
+  const controller = new AbortController();
+
+  const envelope = {
+    conversationId: "conv-1",
+    clientMsgId: "cli-1",
+    senderDeviceId: "dev-1",
+    cipherVersion: "alpha-envelope-v1",
+    ciphertextB64: "Y3Qx",
+    nonceB64: "bm9uY2Ux",
+    authTagB64: "dGFnMQ==",
+    keyId: "key-1",
+    createdAtClient: "2026-12-30T00:00:00.000Z",
+  };
+
+  globalThis.fetch = async (url, init) => {
+    assert.match(String(url), /\/messages$/);
+    assert.equal(init?.method, "POST");
+    capturedSignal = init?.signal;
+    return new Response(
+      JSON.stringify({
+        id: "srv-9",
+        conversationId: "conv-1",
+        clientMsgId: "cli-1",
+        serverSeq: 7,
+        createdAt: "2026-12-30T00:00:01.000Z",
+      }),
+      { status: 200, headers: { "content-type": "application/json" } }
+    );
+  };
+
+  try {
+    const client = new AuraApiClient(
+      "dev-1",
+      "a".repeat(40),
+      "https://api.aura.example/v1"
+    );
+    const ack = await client.sendEnvelope(envelope, { signal: controller.signal });
+    assert.equal(capturedSignal, controller.signal);
+    assert.deepEqual(ack, {
+      messageId: "srv-9",
+      clientMsgId: "cli-1",
+      eventSeq: 7,
+      serverSeq: 7,
+      acceptedAt: "2026-12-30T00:00:01.000Z",
+    });
+
+    globalThis.fetch = async () => new Response("rate limited", { status: 429 });
+    await assert.rejects(() => client.sendEnvelope(envelope), /AURA API 429/);
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+});

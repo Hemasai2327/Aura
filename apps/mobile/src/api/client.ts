@@ -9,6 +9,7 @@ import type {
   EncryptedEnvelopeDTO,
   EncryptedMoodUpdateDTO,
   LogoutSessionDTO,
+  MessageAck,
   MessageReceiptResponse,
   MessageSyncResponse,
   MoodVisibility,
@@ -89,6 +90,24 @@ export class AuraApiClient {
     return (await res.json()) as T;
   }
 
+  async sendEnvelope(
+    envelope: EncryptedEnvelopeDTO,
+    options?: { signal?: AbortSignal }
+  ): Promise<MessageAck> {
+    const ack = await this.request<ServerMessageEnvelope>("/messages", {
+      method: "POST",
+      body: JSON.stringify(envelope),
+      signal: options?.signal,
+    });
+    return {
+      messageId: ack.id,
+      clientMsgId: ack.clientMsgId,
+      eventSeq: ack.serverSeq,
+      serverSeq: ack.serverSeq,
+      acceptedAt: ack.createdAt,
+    };
+  }
+
   async sendEncryptedMessage(
     conversationId: string,
     clientMsgId: string,
@@ -143,7 +162,8 @@ export class AuraApiClient {
   syncMessageEvents(
     conversationId: string,
     afterSeq: number,
-    limit?: number
+    limit?: number,
+    options?: { signal?: AbortSignal }
   ): Promise<MessageSyncResponse> {
     const query = new URLSearchParams({
       conversationId,
@@ -152,7 +172,9 @@ export class AuraApiClient {
     if (limit !== undefined) {
       query.set("limit", String(limit));
     }
-    return this.request<MessageSyncResponse>(`/messages/sync?${query.toString()}`);
+    return this.request<MessageSyncResponse>(`/messages/sync?${query.toString()}`, {
+      signal: options?.signal,
+    });
   }
 
   async syncAndDecrypt(
